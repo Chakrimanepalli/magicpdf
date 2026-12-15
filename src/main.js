@@ -1,9 +1,10 @@
 import './style.css';
 import {
-  newDoc, addPdfSource, addImageSource, renderPage, buildPdf, compressPdf, formatSize, loadImage, getTextRuns,
+  newDoc, addPdfSource, addImageSource, renderPage, buildPdf, compressPdf, formatSize, loadImage, replaceSourceBytes,
 } from './pdfcore.js';
 import { detectCorners, warp, applyFilter, rotateCanvas } from './scanner.js';
 import { App } from '@capacitor/app';
+import { readLines, replaceLine } from './pdfedit.js';
 import { pickFiles, fileToBytes, takePhoto, pickImagesAsDataUrls, savePdf } from './platform.js';
 
 const app = document.getElementById('app');
@@ -72,28 +73,43 @@ const ICONS = {
   scan: '<svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/></svg>',
   merge: '<svg viewBox="0 0 24 24"><path d="M6 3v6a6 6 0 0 0 6 6h0a6 6 0 0 1 6 6M18 3v6a6 6 0 0 1-6 6"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 16l5-5 5 5 3-3 5 5"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 7V5h12v2M10 5v14M7 19h6M17 11v10M15 11h4M15 21h4"/></svg>',
+  text: '<svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>',
+  pen: '<svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16zM14 6l3 3"/></svg>',
+  highlight: '<svg viewBox="0 0 24 24"><path d="M9 15l-3 3v2h4l3-3M9 15l7-7 3 3-7 7zM4 21h16"/></svg>',
+  sign: '<svg viewBox="0 0 24 24"><path d="M3 17c3-6 5-9 6-8s-3 8-1 8 3-4 5-4 1 4 3 4 3-2 5-3M3 21h18"/></svg>',
+  pic: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/></svg>',
+  erase: '<svg viewBox="0 0 24 24"><path d="M7 20h13M5 15l9-9 5 5-9 9H8z"/></svg>',
+  move: '<svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3"/></svg>',
+  chev: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
 
 // ---------- home ----------
 function showHome() {
   doc = null;
   onBack = () => App.exitApp();
-  app.innerHTML = '';
+  app.innerHTML = ''; app.className = '';
   app.append(
-    h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: './icon.svg', alt: '' }), 'MagicPDF')),
+    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.svg', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF')))),
     h('main', { class: 'home' },
-      h('p', { class: 'muted' }, 'Edit, sign and scan PDFs. Everything stays on your phone.'),
+      h('section', { class: 'hero' },
+        h('h1', {}, 'Edit any PDF like a document'),
+        h('p', {}, 'Change its text in the same font, sign, scan and merge. All on your phone.'),
+        h('button', { class: 'hero-btn', onclick: openPdf }, icon('edit'), 'Open a PDF to edit')),
+      h('h2', { class: 'sec' }, 'More tools'),
       h('div', { class: 'tiles' },
-        tile('open', 'Open PDF', 'Annotate, sign, rotate, delete pages', openPdf),
-        tile('scan', 'Scan document', 'Camera to clean PDF', () => showScanner(false)),
-        tile('merge', 'Merge PDFs', 'Join files into one', mergePdfs),
-        tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf),
+        tile('scan', 'Scan document', 'Camera to a clean PDF', () => showScanner(false), 'teal'),
+        tile('merge', 'Merge PDFs', 'Join files into one', mergePdfs, 'amber'),
+        tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf, 'pink'),
       ),
+      h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your phone.'),
     ),
   );
 }
-function tile(ic, title, sub, onclick) {
-  return h('button', { class: 'tile', onclick }, icon(ic), h('b', {}, title), h('small', {}, sub));
+function tile(ic, title, sub, onclick, tone = '') {
+  return h('button', { class: 'tile ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), icon('chev'));
 }
 
 async function openPdf() {
@@ -133,7 +149,7 @@ const selected = new Set();
 function showEditor() {
   selected.clear();
   onBack = () => { if (confirm('Close this PDF? Unsaved changes will be lost.')) showHome(); };
-  app.innerHTML = '';
+  app.innerHTML = ''; app.className = '';
   const grid = h('div', { class: 'grid' });
   const sel = h('span', { class: 'muted small' });
   const bar = h('div', { class: 'actions' });
@@ -148,7 +164,7 @@ function showEditor() {
     bar,
   );
   function refresh() {
-    sel.textContent = selected.size ? selected.size + ' selected' : doc.pages.length + ' pages · tap a page to edit, long-press to select';
+    sel.textContent = selected.size ? selected.size + ' selected' : doc.pages.length + (doc.pages.length === 1 ? ' page' : ' pages') + ' · tap to edit, hold to select';
     renderBar();
     grid.querySelectorAll('.thumb').forEach((t) => t.classList.toggle('sel', selected.has(t.dataset.id)));
   }
@@ -266,29 +282,37 @@ async function compressDoc() {
 }
 
 // ---------- page view: annotate ----------
+// "ABCDEF+LiberationSans-BoldItalic" -> "Liberation Sans Bold Italic"
+function prettyFont(n) {
+  return (n || 'Font').replace(/^[A-Z]{6}\+/, '').replace(/[-_,]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\bMT\b|\bPS\b/g, '').trim();
+}
+
 const COLORS = ['#111827', '#2563eb', '#dc2626', '#16a34a'];
 let tool = 'edit', color = COLORS[0], penWidth = 2, textSize = 14;
 let savedSignature = null;
+let zoom = 1;
 
 async function showPage(index) {
   const page = doc.pages[index];
   onBack = () => showEditor();
-  app.innerHTML = '';
+  app.innerHTML = ''; app.className = 'fixed';
   const stage = h('div', { class: 'stage' });
   const toolsEl = h('div', { class: 'tools' });
   const optsEl = h('div', { class: 'opts' });
   app.append(
     h('header', { class: 'top' },
       h('button', { class: 'btn ghost', onclick: () => showEditor() }, '‹ Pages'),
-      h('div', { class: 'title' }, `Page ${index + 1} of ${doc.pages.length}`),
+      h('div', { class: 'title' }, `${index + 1} / ${doc.pages.length}`),
       h('div', { class: 'row' },
-        h('button', { class: 'btn ghost', disabled: index === 0 ? '' : false, onclick: () => showPage(index - 1) }, '‹'),
-        h('button', { class: 'btn ghost', disabled: index === doc.pages.length - 1 ? '' : false, onclick: () => showPage(index + 1) }, '›'))),
+        h('button', { class: 'iconbtn', disabled: zoom <= 1 ? '' : false, onclick: () => { zoom = Math.max(1, zoom / 1.5); showPage(index); } }, '−'),
+        h('button', { class: 'iconbtn', disabled: zoom >= 3.3 ? '' : false, onclick: () => { zoom = Math.min(3.375, zoom * 1.5); showPage(index); } }, '+'),
+        h('button', { class: 'iconbtn', disabled: index === 0 ? '' : false, onclick: () => showPage(index - 1) }, '‹'),
+        h('button', { class: 'iconbtn', disabled: index === doc.pages.length - 1 ? '' : false, onclick: () => showPage(index + 1) }, '›'))),
     h('main', { class: 'pagewrap' }, stage),
     optsEl, toolsEl,
   );
 
-  const width = Math.min(app.clientWidth - 16, 900);
+  const width = Math.round(Math.min(app.clientWidth - 16, 900) * zoom);
   const r = await renderPage(doc, page, width);
   const { canvas, viewport } = r;
   canvas.style.width = width + 'px';
@@ -299,9 +323,9 @@ async function showPage(index) {
   stage.append(canvas, overlay);
   const viewRot = (r.pageRotate + page.rotate) % 360;
   const octx = overlay.getContext('2d');
-  const pctx = canvas.getContext('2d', { willReadFrequently: true });
   const imgCache = new Map();
-  let runs = null; // existing text lines, loaded when "Edit text" is first used
+  let lines = null; // the page's own text lines, loaded when "Edit text" is first used
+  let editing = null; // line open in the inline editor
   let sel = null; // selected item in Move mode
 
   const toView = (x, y) => viewport.convertToViewportPoint(x, y);
@@ -341,10 +365,17 @@ async function showPage(index) {
   function redraw(live) {
     octx.clearRect(0, 0, overlay.width, overlay.height);
     for (const a of [...page.annots, ...(live ? [live] : [])]) if (!a.hidden) drawAnnotOnCanvas(a);
-    if (tool === 'edit' && runs) {
+    if (tool === 'edit' && lines) {
       octx.save();
-      octx.strokeStyle = 'rgba(79,70,229,.7)'; octx.lineWidth = 2; octx.setLineDash([6, 4]);
-      for (const run of runs) { if (run.done) continue; const [x1, y1, x2, y2] = runBox(run); octx.strokeRect(x1 - 2, y1 - 2, x2 - x1 + 4, y2 - y1 + 4); }
+      octx.lineWidth = 2;
+      for (const ln of lines) {
+        if (ln === editing) continue;
+        const [x1, y1, x2, y2] = lineBox(ln);
+        octx.strokeStyle = ln.editable ? 'rgba(99,102,241,.55)' : 'rgba(148,163,184,.6)';
+        octx.fillStyle = ln.editable ? 'rgba(99,102,241,.06)' : 'transparent';
+        octx.setLineDash(ln.editable ? [] : [4, 4]);
+        octx.beginPath(); octx.roundRect(x1 - 3, y1 - 2, x2 - x1 + 6, y2 - y1 + 4, 4); octx.fill(); octx.stroke();
+      }
       octx.restore();
     }
     if (tool === 'move' && sel) {
@@ -386,35 +417,69 @@ async function showPage(index) {
     octx.restore();
   }
 
-  // Colours of the original page around a box: paper behind it and the ink in it.
-  function sampleColors([x1, y1, x2, y2]) {
-    const clamp = (v, m) => Math.max(0, Math.min(m - 1, Math.round(v)));
-    const px = (x, y) => pctx.getImageData(clamp(x, canvas.width), clamp(y, canvas.height), 1, 1).data;
-    const around = [px(x1 - 3, y1 - 3), px(x2 + 3, y1 - 3), px(x1 - 3, y2 + 3), px(x2 + 3, y2 + 3), px((x1 + x2) / 2, y1 - 4), px((x1 + x2) / 2, y2 + 4)];
-    const lum = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
-    around.sort((a, b) => lum(b) - lum(a));
-    const bg = around[1]; // second brightest skips one stray mark
-    const id = pctx.getImageData(clamp(x1, canvas.width), clamp(y1, canvas.height), Math.max(1, Math.round(x2 - x1)), Math.max(1, Math.round(y2 - y1))).data;
-    let ink = [0, 0, 0], best = 999;
-    for (let i = 0; i < id.length; i += 16) { const l = id[i] * 0.3 + id[i + 1] * 0.59 + id[i + 2] * 0.11; if (l < best) { best = l; ink = [id[i], id[i + 1], id[i + 2]]; } }
-    const hex = (c) => '#' + [c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
-    return { bg: hex(bg), ink: lum(bg) - best < 40 ? '#000000' : hex(ink) };
+  function lineBox(ln) {
+    const pts = ln.corners.map(([x, y]) => toView(x, y));
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
 
-  async function editRun(run) {
-    const text = await askText('Edit text', run.edited != null ? run.edited : run.str);
-    if (text === null) return;
-    // Replace any earlier edit of this same line.
-    if (run.group) page.annots = page.annots.filter((a) => a.group !== run.group);
-    run.group = 'e' + Math.random().toString(36).slice(2);
-    const box = runBox(run);
-    const { bg, ink } = run.colors || (run.colors = sampleColors(box));
-    const pad = run.size * 0.08;
-    page.annots.push({ type: 'rect', color: bg, group: run.group, x: run.x - pad, y: run.y + run.descent * run.size - pad, w: run.w + pad * 2, h: (Math.max(run.ascent, 0.75) - run.descent) * run.size + pad * 2 });
-    if (text.trim()) page.annots.push({ type: 'text', text, x: run.x, y: run.y, size: run.size, color: ink, font: run.font, bold: run.bold, italic: run.italic, rot: 0, group: run.group });
-    run.edited = text;
-    run.done = true;
+  // Opens a text box right on top of the line, in the line's size, like a word processor.
+  function openLineEditor(ln) {
+    if (!ln.editable) { toast('This line uses a font that can’t be read back, so it can’t be edited here. Use Erase and Add text instead.'); return; }
+    editing = ln;
     redraw();
+    const k = overlay.getBoundingClientRect().width / overlay.width;
+    const [x1, y1, x2, y2] = lineBox(ln);
+    const fs = Math.max(12, (y2 - y1) * k * 0.72);
+    const input = h('input', { class: 'inline-edit', value: ln.text, enterkeyhint: 'done' });
+    input.style.cssText = `left:${x1 * k - 4}px;top:${y1 * k - 4}px;min-width:${(x2 - x1) * k + 8}px;height:${(y2 - y1) * k + 8}px;font-size:${fs}px;font-weight:${ln.bold ? 700 : 400};font-style:${ln.italic ? 'italic' : 'normal'};font-family:${/courier|mono|consol/i.test(ln.font) ? 'monospace' : /times|serif|georgia|garamond|roman|cambria/i.test(ln.font) && !/sans/i.test(ln.font) ? 'serif' : 'sans-serif'}`;
+    stage.append(input);
+    optsEl.innerHTML = '';
+    optsEl.append(
+      h('span', { class: 'fontpill' }, prettyFont(ln.font), ' · ', Math.round(ln.size) + ' pt'),
+      h('button', { class: 'chip', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: 'chip primary', onclick: () => close(true) }, 'Done'),
+    );
+    input.focus(); input.select();
+    let closed = false;
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(true); if (e.key === 'Escape') close(false); });
+    async function close(save) {
+      if (closed) return; closed = true;
+      const text = input.value;
+      input.remove(); editing = null;
+      if (save && text !== ln.text) await commitLine(ln, text);
+      else { renderTools(); redraw(); }
+    }
+  }
+
+  async function commitLine(ln, text) {
+    const src = doc.sources[page.src];
+    const before = src.bytes;
+    let r = await replaceLine(before, page.index, ln.id, text, false);
+    if (!r.bytes) {
+      const ok = await confirmSimilar(r.missing);
+      if (!ok) { renderTools(); redraw(); return; }
+      r = await replaceLine(before, page.index, ln.id, text, true);
+    }
+    doc.textHistory = doc.textHistory || [];
+    doc.textHistory.push({ pageId: page.id, src: page.src, bytes: before, annLen: page.annots.length });
+    await replaceSourceBytes(doc, page.src, r.bytes);
+    toast(r.similar ? 'Changed, with the closest matching font for the new letters' : 'Text changed');
+    showPage(index);
+  }
+
+  function confirmSimilar(missing) {
+    return new Promise((resolve) => {
+      const shown = missing.map((c) => (c === ' ' ? 'space' : c)).join('  ');
+      const close = modal(h('div', {},
+        h('h3', {}, 'Some letters aren’t in this font'),
+        h('p', { class: 'muted' }, 'PDFs usually keep only the letters they use. These new ones are missing: ', h('b', {}, shown)),
+        h('p', { class: 'muted' }, 'I can write this line in the closest standard font, or you can change your text.'),
+        h('div', { class: 'row end' },
+          h('button', { class: 'btn ghost', onclick: () => { resolve(false); close(); } }, 'Change text'),
+          h('button', { class: 'btn primary', onclick: () => { resolve(true); close(); } }, 'Use closest font'))),
+      { onClose: () => resolve(false) });
+    });
   }
 
   function evPoint(e) {
@@ -450,10 +515,10 @@ async function showPage(index) {
       if (sel) { overlay.setPointerCapture(e.pointerId); dragFrom = toPdf(px, py); }
       renderTools(); redraw();
     } else if (tool === 'edit') {
-      if (!runs) return;
-      const run = runs.find((rr) => inBox([px, py], runBox(rr), 6));
-      if (run) await editRun(run);
-      else toast('Tap on a line of text inside a dashed box.');
+      if (!lines || editing) return;
+      const ln = lines.find((l) => inBox([px, py], lineBox(l), 8));
+      if (ln) openLineEditor(ln);
+      else toast('Tap a highlighted line of text to edit it');
     } else if (tool === 'text') {
       const text = await askText('Add text');
       if (!text) return;
@@ -498,38 +563,37 @@ async function showPage(index) {
   overlay.addEventListener('pointerup', finish);
   overlay.addEventListener('pointercancel', finish);
 
-  function undo() {
-    const last = page.annots.pop();
-    if (!last) return;
-    if (last.group) {
-      page.annots = page.annots.filter((a) => a.group !== last.group);
-      const run = runs && runs.find((rr) => rr.group === last.group);
-      if (run) { run.done = false; run.edited = null; run.group = null; }
+  async function undo() {
+    const hist = doc.textHistory || [];
+    const last = hist[hist.length - 1];
+    if (last && last.pageId === page.id && last.annLen === page.annots.length) {
+      hist.pop();
+      await replaceSourceBytes(doc, last.src, last.bytes);
+      showPage(index);
+      return;
     }
+    const a = page.annots.pop();
+    if (!a) return toast('Nothing to undo');
     sel = null;
     renderTools(); redraw();
   }
 
   async function setTool(id) {
     tool = id; sel = null;
-    if (id === 'edit' && !runs) {
-      runs = await getTextRuns(doc, page);
-      // Lines already edited earlier in this session stay marked.
-      for (const a of page.annots) if (a.group && a.type === 'rect') {
-        const run = runs.find((rr) => !rr.done && Math.abs(rr.x - (a.x + rr.size * 0.08)) < 0.5 && Math.abs(rr.y + rr.descent * rr.size - (a.y + rr.size * 0.08)) < 0.5);
-        if (run) { run.done = true; run.group = a.group; const t = page.annots.find((b) => b.group === a.group && b.type === 'text'); run.edited = t ? t.text : ''; }
-      }
+    if (id === 'edit' && !lines) {
+      const src = doc.sources[page.src];
+      lines = src.kind === 'pdf' ? await readLines(src.bytes, page.index).catch(() => []) : [];
     }
     renderTools(); redraw();
   }
 
   function renderTools() {
     toolsEl.innerHTML = '';
-    const T = (id, label) => h('button', { class: 'tool' + (tool === id ? ' on' : ''), onclick: () => setTool(id) }, label);
+    const T = (id, ic, label) => h('button', { class: 'tool' + (tool === id ? ' on' : ''), onclick: () => setTool(id) }, icon(ic), h('span', {}, label));
     toolsEl.append(
-      T('edit', 'Aa Edit text'), T('text', 'T Add text'), T('pen', '✎ Draw'), T('highlight', '▮ Highlight'),
-      T('sign', '✍ Sign'), T('image', '🖼 Image'), T('whiteout', '▭ Erase'), T('move', '✥ Move'),
-      h('button', { class: 'tool', onclick: undo }, '↶ Undo'),
+      T('edit', 'edit', 'Edit text'), T('text', 'text', 'Add text'), T('sign', 'sign', 'Sign'), T('pen', 'pen', 'Draw'),
+      T('highlight', 'highlight', 'Highlight'), T('image', 'pic', 'Image'), T('whiteout', 'erase', 'Erase'), T('move', 'move', 'Move'),
+      h('button', { class: 'tool', onclick: undo }, icon('undo'), h('span', {}, 'Undo')),
     );
     optsEl.innerHTML = '';
     const note = (t) => optsEl.append(h('span', { class: 'muted small' }, t));
@@ -538,7 +602,7 @@ async function showPage(index) {
       if (tool === 'pen') optsEl.append(...[1, 2, 4].map((w, i) => h('button', { class: 'chip' + (w === penWidth ? ' on' : ''), onclick: () => { penWidth = w; renderTools(); } }, ['Thin', 'Medium', 'Thick'][i])));
       if (tool === 'text') { optsEl.append(...[10, 14, 20].map((s, i) => h('button', { class: 'chip' + (s === textSize ? ' on' : ''), onclick: () => { textSize = s; renderTools(); } }, ['Small', 'Normal', 'Large'][i]))); note('Tap the page to place text'); }
     } else if (tool === 'edit') {
-      if (runs && runs.length) note('Tap a line in a dashed box to change or delete its text');
+      if (lines && lines.length) note('Tap any line to edit it in place. Its own font and style are kept.');
       else note(doc.sources[page.src].kind === 'pdf' ? 'This page has no editable text (it may be a scanned image). Use Erase and Add text instead.' : 'This page is a photo, so its text can’t be edited. Use Erase and Add text instead.');
     } else if (tool === 'sign') {
       note(savedSignature ? 'Tap the page to place your signature' : 'Tap the page, then draw your signature');
@@ -557,9 +621,7 @@ async function showPage(index) {
         if (sel.type === 'text') optsEl.append(S('A−', () => { sel.size = Math.max(4, sel.size - 2); }), S('A+', () => { sel.size += 2; }),
           h('button', { class: 'chip', onclick: async () => { const t = await askText('Change text', sel.text); if (t) { sel.text = t; redraw(); } } }, 'Change'));
         optsEl.append(S('Delete', () => {
-          const g = sel.group;
           page.annots = page.annots.filter((a) => a !== sel);
-          if (g && sel.type === 'text') { const run = runs && runs.find((rr) => rr.group === g); if (run) run.edited = ''; }
           sel = null;
         }, 'danger'));
       }
@@ -619,7 +681,7 @@ function showScanner(appendToDoc = scanIntoDoc, fresh = true) {
   if (fresh) { scans = []; scanIntoDoc = appendToDoc; }
   appendToDoc = scanIntoDoc;
   onBack = () => (appendToDoc ? showEditor() : showHome());
-  app.innerHTML = '';
+  app.innerHTML = ''; app.className = '';
   const list = h('div', { class: 'grid' });
   const empty = h('div', { class: 'empty' },
     h('p', {}, 'Take a photo of a page. I’ll find its edges and flatten it.'),
@@ -664,7 +726,7 @@ async function cropScreen(url) {
   if (!corners) corners = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
   return new Promise((resolve) => {
     onBack = () => resolve(null);
-    app.innerHTML = '';
+    app.innerHTML = ''; app.className = '';
     const wrap = h('div', { class: 'cropwrap' });
     const view = h('canvas', { class: 'cropview' });
     wrap.append(view);

@@ -3,7 +3,8 @@
 Offline PDF editor and document scanner. Everything runs on the phone: no server, no account, no paid services.
 
 ## What it does
-- Open a PDF, draw, highlight, add text, sign, white-out (erase)
+- Edit a PDF's own text in place: tap a line, type, and it's rewritten inside the page in its original font, size and colour (`src/pdfedit.js`). PDFs usually embed only the letters they use, so a letter that isn't in the font is offered in the closest standard font instead.
+- Draw, highlight, add text, sign, add pictures, white-out (erase); move, resize and delete what you added; zoom
 - Rotate, reorder, delete and extract pages; merge PDFs; images to PDF
 - Compress (turns pages into images, so text stops being selectable)
 - Scan with the camera: finds page edges, flattens, Auto / Original / Grey / B&W looks, rotate, multi-page to PDF

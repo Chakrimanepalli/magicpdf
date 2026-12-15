@@ -23,6 +23,16 @@ export async function addPdfSource(doc, bytes) {
   return js.numPages;
 }
 
+// Swaps a source PDF for an edited copy of itself (same pages, same order).
+export async function replaceSourceBytes(doc, srcIdx, bytes) {
+  const src = doc.sources[srcIdx];
+  const js = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const old = src.js;
+  src.bytes = bytes;
+  src.js = js;
+  old?.destroy?.();
+}
+
 // An image page (from the scanner or the gallery). Width in points defaults to A4 width.
 export async function addImageSource(doc, dataUrl) {
   const img = await loadImage(dataUrl);
