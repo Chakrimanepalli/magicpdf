@@ -1,5 +1,5 @@
 // Native (Capacitor) vs web helpers: picking files, camera, saving and sharing.
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -84,29 +84,55 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-// Saves a PDF. On the phone: keeps a copy in Documents/MagicPDF when allowed
-// and opens the share sheet so it can go to Files, Drive, WhatsApp and so on.
-export async function savePdf(bytes, name) {
-  const fileName = name.toLowerCase().endsWith('.pdf') ? name : name + '.pdf';
+// Saves files. On the phone: keeps copies in Documents/MagicPDF when allowed and
+// opens the share sheet so they can go to Files, Drive, WhatsApp and so on.
+export async function saveFiles(files, dialogTitle = 'Save or share') {
   if (!isNative) {
-    const blob = new Blob([bytes], { type: 'application/pdf' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-    return 'Downloaded ' + fileName;
+    for (const f of files) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([f.bytes], { type: f.mime }));
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      if (files.length > 1) await new Promise((r) => setTimeout(r, 250));
+    }
+    return files.length === 1 ? 'Downloaded ' + files[0].name : `Downloaded ${files.length} files`;
   }
-  const data = bytesToBase64(bytes);
-  let savedTo = null;
+  let saved = 0;
+  const uris = [];
+  for (const f of files) {
+    const data = bytesToBase64(f.bytes);
+    try {
+      await Filesystem.writeFile({ path: 'MagicPDF/' + f.name, data, directory: Directory.Documents, recursive: true });
+      saved++;
+    } catch (e) { /* not allowed on this phone; sharing still works */ }
+    uris.push((await Filesystem.writeFile({ path: f.name, data, directory: Directory.Cache })).uri);
+  }
   try {
-    await Filesystem.writeFile({ path: 'MagicPDF/' + fileName, data, directory: Directory.Documents, recursive: true });
-    savedTo = 'Documents/MagicPDF/' + fileName;
-  } catch (e) { /* not allowed on this phone; sharing still works */ }
-  const cached = await Filesystem.writeFile({ path: fileName, data, directory: Directory.Cache });
-  try {
-    await Share.share({ title: fileName, files: [cached.uri], dialogTitle: 'Save or share PDF' });
+    await Share.share({ title: files[0].name, files: uris, dialogTitle });
   } catch (e) { /* share sheet closed */ }
-  return savedTo ? 'Saved to ' + savedTo : 'Ready to share';
+  if (!saved) return 'Ready to share';
+  return files.length === 1 ? 'Saved to Documents/MagicPDF/' + files[0].name : `Saved ${saved} files to Documents/MagicPDF`;
+}
+
+export function savePdf(bytes, name) {
+  const fileName = name.toLowerCase().endsWith('.pdf') ? name : name + '.pdf';
+  return saveFiles([{ bytes, name: fileName, mime: 'application/pdf' }], 'Save or share PDF');
+}
+
+// PDFs tapped or shared in other apps arrive through the OpenedFile native plugin.
+const OpenedFile = registerPlugin('OpenedFile');
+export function listenForOpenedFiles(onFile) {
+  if (!isNative) return;
+  const check = async () => {
+    try {
+      const r = await OpenedFile.take();
+      if (!r || !r.path) return;
+      const res = await fetch(Capacitor.convertFileSrc(r.path));
+      onFile(new Uint8Array(await res.arrayBuffer()), r.name || 'document.pdf');
+    } catch (e) { console.error(e); }
+  };
+  OpenedFile.addListener('fileOpened', check);
+  check();
 }

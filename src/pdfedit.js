@@ -318,7 +318,7 @@ function analyse(pdf, pageIndex) {
             } else if (it.t === 'str') { const r = showStr(op, it); if (r) { adv += r.adv; text += r.text; } }
           }
         } else if (strArg.t === 'str') { const r = showStr(op, strArg); if (r) { adv = r.adv; text = r.text; } }
-        if (f) shows.push({ k, op, strArg, font: f, fontName: st.fontName, size: st.size, th: st.th, rise: st.rise, tc: st.tc, tw: st.tw, m: mul(startTm, ctm), adv, text });
+        if (f) shows.push({ k, op, strArg, font: f, fontName: st.fontName, size: st.size, th: st.th, rise: st.rise, tc: st.tc, tw: st.tw, m: mul(startTm, ctm), tm: startTm, tlm, adv, text });
         break;
       }
       default: break;
@@ -354,24 +354,70 @@ function groupLines(shows) {
   return lines;
 }
 
+// Joins lines that form one paragraph: same font and size, same left edge, even spacing.
+function groupBlocks(lines) {
+  const blocks = [];
+  for (const ln of lines) {
+    const b = blocks[blocks.length - 1];
+    const s0 = ln.parts[0];
+    if (b) {
+      const f0 = b.lines[0].parts[0];
+      const prev = b.lines[b.lines.length - 1].parts[0];
+      const inv = invert(f0.m);
+      const [x, y] = apply(inv, ...apply(s0.m, 0, 0));
+      const [, py] = apply(inv, ...apply(prev.m, 0, 0));
+      const step = py - y;
+      const same = s0.fontName === f0.fontName && s0.size === f0.size && Math.abs(s0.m[0] - f0.m[0]) + Math.abs(s0.m[1] - f0.m[1]) + Math.abs(s0.m[2] - f0.m[2]) + Math.abs(s0.m[3] - f0.m[3]) < 1e-3;
+      const lead = b.lead ?? step;
+      if (same && Math.abs(x) < f0.size * 1.6 && step > f0.size * 0.9 && step < f0.size * 2.2 && Math.abs(step - lead) < f0.size * 0.15) {
+        b.lines.push(ln);
+        b.lead = lead;
+        continue;
+      }
+    }
+    blocks.push({ lines: [ln], lead: null });
+  }
+  for (const b of blocks) {
+    b.text = b.lines.map((l) => l.text.trim()).reduce((acc, t) => (!acc ? t : acc.endsWith('-') ? acc.slice(0, -1) + t : acc + ' ' + t), '');
+  }
+  return blocks;
+}
+
+function lineWidth(ln) {
+  const first = ln.parts[0], last = ln.parts[ln.parts.length - 1];
+  return apply(invert(first.m), ...apply(last.m, last.adv, 0))[0];
+}
+
+function pageBlocks(pdf, pageIndex) {
+  const a = analyse(pdf, pageIndex);
+  const blocks = groupBlocks(groupLines(a.shows).filter((l) => l.text.trim()));
+  return { ...a, blocks };
+}
+
 // ---------- public API ----------
 
-// Lists the editable lines of a page, with corner points in PDF user space.
+// Lists the editable text blocks (paragraphs or single lines) of a page.
+// Corners are in PDF user space.
 export async function readLines(bytes, pageIndex) {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-  const { shows } = analyse(pdf, pageIndex);
-  return groupLines(shows).filter((l) => l.text.trim()).map((l, id) => {
-    const first = l.parts[0], last = l.parts[l.parts.length - 1];
+  const { blocks } = pageBlocks(pdf, pageIndex);
+  return blocks.map((b, id) => {
+    const first = b.lines[0].parts[0];
     const f = first.font;
-    const lo = -0.22 * first.size + first.rise, hi = 0.82 * first.size + first.rise;
-    const endX = apply(last.m, last.adv, 0);
-    // Corners: start of first part to end of last part.
     const inv = invert(first.m);
-    const endLocal = apply(inv, ...endX);
-    const corners = [[0, lo], [endLocal[0], lo], [endLocal[0], hi], [0, hi]].map(([x, y]) => apply(first.m, x, y));
+    const lo = -0.22 * first.size + first.rise, hi = 0.82 * first.size + first.rise;
+    let x0 = 0, x1 = 0, y0 = lo, y1 = hi;
+    for (const ln of b.lines) {
+      const p = ln.parts[0];
+      const [sx, sy] = apply(inv, ...apply(p.m, 0, 0));
+      x0 = Math.min(x0, sx); x1 = Math.max(x1, sx + lineWidth(ln));
+      y0 = Math.min(y0, sy + lo); y1 = Math.max(y1, sy + hi);
+    }
+    const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => apply(first.m, x, y));
     return {
-      id, text: l.text.replace(/�/g, '?'), corners, size: first.size * Math.hypot(first.m[2], first.m[3]),
-      editable: l.parts.every((p) => p.font.editable) && !l.text.includes('�'),
+      id, text: b.text.replace(/�/g, '?'), corners, lines: b.lines.length,
+      size: first.size * Math.hypot(first.m[2], first.m[3]),
+      editable: b.lines.every((l) => l.parts.every((p) => p.font.editable)) && !b.text.includes('�'),
       font: f.base, bold: f.bold, italic: f.italic,
     };
   });
@@ -380,16 +426,6 @@ export async function readLines(bytes, pageIndex) {
 function invert(m) {
   const det = m[0] * m[3] - m[1] * m[2] || 1e-9;
   return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
-}
-
-// Which characters of `text` the line's own font can't draw.
-export async function missingChars(bytes, pageIndex, lineId, text) {
-  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-  const { shows } = analyse(pdf, pageIndex);
-  const line = groupLines(shows).filter((l) => l.text.trim())[lineId];
-  if (!line) return [];
-  const f = line.parts[0].font;
-  return [...new Set([...text].filter((ch) => !f.fromUni.has(ch)))];
 }
 
 const hex = (codes, n) => '<' + codes.map((c) => c.toString(16).padStart(n * 2, '0')).join('') + '>';
@@ -402,66 +438,111 @@ const STD = (f) => {
     Courier: StandardFonts.Courier, CourierB: StandardFonts.CourierBold, CourierI: StandardFonts.CourierOblique, CourierBI: StandardFonts.CourierBoldOblique,
   }[key];
 };
+const SPACE_GAP = 280; // thousandths of the font size, used when a font has no space glyph
+const stdSafe = (t) => t.replace(/[^\x20-\x7E\xA0-\xFF€‘-”–—•]/g, '?');
 
-// Replaces one line's text inside the page itself and returns the new PDF bytes.
-// When the original font lacks some letters and `allowSimilar` is set, the line is
-// written with the closest standard font instead (still real text in the page).
-export async function replaceLine(bytes, pageIndex, lineId, newText, allowSimilar = false) {
+// Replaces a block's text inside the page and returns the new PDF bytes. Text wraps
+// to the block's width and line spacing; extra lines are added below, unused ones emptied.
+// When the original font lacks letters and `allowSimilar` is set, the closest standard
+// font is used for the block (still real text in the page).
+export async function replaceLine(bytes, pageIndex, blockId, newText, allowSimilar = false) {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-  const { page, bytes: content, shows } = analyse(pdf, pageIndex);
-  const line = groupLines(shows).filter((l) => l.text.trim())[lineId];
-  if (!line) throw new Error('That line could not be found.');
-  const first = line.parts[0];
+  const { page, bytes: content, blocks } = pageBlocks(pdf, pageIndex);
+  const block = blocks[blockId];
+  if (!block) throw new Error('That text could not be found.');
+  const first = block.lines[0].parts[0];
   const f = first.font;
-  const missing = [...new Set([...newText].filter((ch) => !f.fromUni.has(ch)))];
+  const size = first.size, th = first.th;
+  const allTJ = block.lines.every((l) => l.parts[0].op === 'Tj' || l.parts[0].op === 'TJ');
+  const missing = [...new Set([...newText.replace(/\n/g, '')].filter((ch) => !f.fromUni.has(ch) && !(ch === ' ' && allTJ)))];
+  if (missing.length && !allowSimilar) return { missing };
   const enc = new TextEncoder();
-  const isTJ = first.op === 'Tj' || first.op === 'TJ';
-  const opEnd = findOpEnd(content, first.strArg.e, first.op);
-  let firstEdit;
-  let usedStd = false;
-  if (!missing.length || (isTJ && missing.every((ch) => ch === ' '))) {
-    if (isTJ) {
-      // Spaces the font has no glyph for become a gap, as PDF makers do.
-      const items = [];
-      let run = [];
-      for (const ch of newText) {
-        if (f.fromUni.has(ch)) run.push(f.fromUni.get(ch));
-        else { if (run.length) items.push(hex(run, f.bytes)); run = []; items.push('-280'); }
-      }
-      if (run.length) items.push(hex(run, f.bytes));
-      firstEdit = { s: first.strArg.s, e: opEnd, text: `[${items.join(' ')}] TJ` };
-    } else {
-      firstEdit = { s: first.strArg.s, e: first.strArg.e, text: hex([...newText].map((ch) => f.fromUni.get(ch)), f.bytes) };
-    }
-  } else {
-    if (!allowSimilar) return { missing };
-    usedStd = true;
-    const std = await pdf.embedFont(STD(f));
+
+  // How a piece of text is shown: with the PDF's own font, or the stand-in.
+  let std = null, stdKey = null;
+  if (missing.length) {
+    std = await pdf.embedFont(STD(f));
     const res = pageResources(page);
     let fd = res.lookup(PDFName.of('Font'));
     if (!(fd instanceof PDFDict)) { fd = pdf.context.obj({}); res.set(PDFName.of('Font'), fd); }
-    let key = 'MPF';
-    for (let i = 1; fd.has(PDFName.of(key)); i++) key = 'MPF' + i;
-    fd.set(PDFName.of(key), std.ref);
-    const str = std.encodeText(newText.replace(/[^\x20-\x7E\xA0-\xFF\u20AC\u2018-\u201D\u2013\u2014\u2022]/g, '?')).toString();
-    const orig = first.fontName.replace(/[^A-Za-z0-9_.+-]/g, (c) => '#' + c.charCodeAt(0).toString(16).padStart(2, '0'));
-    const opStart = first.op === '"' ? findPrevNumbersStart(content, first.strArg.s, 2) : first.strArg.s;
-    const lead = td.decode(content.subarray(opStart, first.strArg.s));
-    const opName = first.op === 'TJ' ? 'Tj' : first.op;
-    // Switch to the stand-in font, show the text, then switch back so later text is untouched.
-    firstEdit = { s: opStart, e: opEnd, text: `/${key} ${first.size} Tf ${lead}${str} ${opName} /${orig} ${first.size} Tf` };
+    stdKey = 'MPF';
+    for (let i = 1; fd.has(PDFName.of(stdKey)); i++) stdKey = 'MPF' + i;
+    fd.set(PDFName.of(stdKey), std.ref);
   }
-  const edits = [firstEdit, ...line.parts.slice(1).map((p) => ({ s: p.strArg.s, e: p.strArg.e, text: p.op === 'TJ' ? '[]' : '<>' }))];
-  edits.sort((x, y) => x.s - y.s);
+  const origName = '/' + first.fontName.replace(/[^A-Za-z0-9_.+-]/g, (c) => '#' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+  const widthOf = (t) => {
+    if (std) return std.widthOfTextAtSize(stdSafe(t), size) * th;
+    let w = 0;
+    for (const ch of t) {
+      if (f.fromUni.has(ch)) { const c = f.fromUni.get(ch); w += (f.width(c) / 1000) * size + first.tc + (f.bytes === 1 && c === 32 ? first.tw : 0); }
+      else w += (SPACE_GAP / 1000) * size;
+    }
+    return w * th;
+  };
+  const showOp = (t, op = 'TJ') => {
+    if (std) return `${stdKey === null ? '' : `/${stdKey} ${size} Tf `}${std.encodeText(stdSafe(t)).toString()} ${op === "'" ? "'" : 'Tj'} ${origName} ${size} Tf`;
+    if (op === "'") return `${hex([...t].map((ch) => f.fromUni.get(ch)), f.bytes)} '`;
+    const items = [];
+    let run = [];
+    for (const ch of t) {
+      if (f.fromUni.has(ch)) run.push(f.fromUni.get(ch));
+      else { if (run.length) items.push(hex(run, f.bytes)); run = []; items.push('-' + SPACE_GAP); }
+    }
+    if (run.length) items.push(hex(run, f.bytes));
+    return `[${items.join(' ')}] TJ`;
+  };
+
+  // Wrap to the widest original line (single lines only break where the user typed a new line).
+  const maxW = Math.max(...block.lines.map(lineWidth)) * 1.02;
+  const out = [];
+  for (const para of newText.split('\n')) {
+    if (block.lines.length === 1) { out.push(para); continue; }
+    let cur = '';
+    for (const word of para.split(/ +/)) {
+      const tryLine = cur ? cur + ' ' + word : word;
+      if (cur && widthOf(tryLine) > maxW) { out.push(cur); cur = word; } else cur = tryLine;
+    }
+    out.push(cur);
+  }
+  const lead = block.lead ?? size * 1.2;
+
+  const edits = [];
+  const opEnd = (p) => findOpEnd(content, p.strArg.e, p.op);
+  block.lines.forEach((ln, i) => {
+    ln.parts.forEach((p, j) => {
+      const text = j === 0 && i < out.length ? out[i] : null;
+      if (text === null) { edits.push({ s: p.strArg.s, e: p.strArg.e, text: p.op === 'TJ' ? '[]' : '<>' }); return; }
+      if (p.op === 'Tj' || p.op === 'TJ') edits.push({ s: p.strArg.s, e: opEnd(p), text: showOp(text) });
+      else if (p.op === "'") edits.push({ s: p.strArg.s, e: opEnd(p), text: showOp(text, "'") });
+      else { // " keeps its spacing numbers
+        const s0 = findPrevNumbersStart(content, p.strArg.s, 2);
+        edits.push({ s: s0, e: opEnd(p), text: `${td.decode(content.subarray(s0, p.strArg.s))}${showOp(text, "'").replace(/ '( |$)/, ' "$1')}` });
+      }
+    });
+  });
+  if (out.length > block.lines.length) {
+    // New lines go below the last one, then the line position is put back for the text after it.
+    const lastLine = block.lines[block.lines.length - 1];
+    const lp = lastLine.parts[0], end = lastLine.parts[lastLine.parts.length - 1];
+    const fmt = (m) => m.map((v) => +v.toFixed(4)).join(' ');
+    let extra = '';
+    for (let k = block.lines.length; k < out.length; k++) {
+      extra += `\n${fmt(mul([1, 0, 0, 1, 0, -lead * (k - block.lines.length + 1)], lp.tm))} Tm ${showOp(out[k])}`;
+    }
+    extra += `\n${fmt(end.tlm)} Tm\n`;
+    const at = opEnd(end);
+    edits.push({ s: at, e: at, text: extra });
+  }
+  edits.sort((x, y) => x.s - y.s || x.e - y.e);
   const pieces = [];
   let pos = 0;
   for (const ed of edits) { pieces.push(content.subarray(pos, ed.s), enc.encode(ed.text)); pos = ed.e; }
   pieces.push(content.subarray(pos));
-  const out = new Uint8Array(pieces.reduce((n, x) => n + x.length, 0));
+  const outBytes = new Uint8Array(pieces.reduce((n, x) => n + x.length, 0));
   let o = 0;
-  for (const x of pieces) { out.set(x, o); o += x.length; }
-  page.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.flateStream(out)));
-  return { bytes: await pdf.save({ useObjectStreams: false }), similar: usedStd, missing: usedStd ? missing : [] };
+  for (const x of pieces) { outBytes.set(x, o); o += x.length; }
+  page.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.flateStream(outBytes)));
+  return { bytes: await pdf.save({ useObjectStreams: false }), similar: !!std, missing: std ? missing : [], grew: out.length > block.lines.length };
 }
 
 function findPrevNumbersStart(b, from, count) {

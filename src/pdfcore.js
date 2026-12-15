@@ -1,20 +1,30 @@
 // PDF loading, rendering and saving. pdf.js renders, pdf-lib writes.
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.js';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.js?url';
-import { PDFDocument, StandardFonts, rgb, degrees, LineCapStyle } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, degrees, LineCapStyle, PDFName, PDFDict, PDFArray, PDFRef, PDFBool, PDFObjectCopier } from 'pdf-lib';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+export { pdfjsLib };
 
 // A working document is a list of page refs into one or more source PDFs.
 export function newDoc(name) {
   return { name: name || 'document', sources: [], pages: [] };
 }
 
-export async function addPdfSource(doc, bytes) {
+export async function addPdfSource(doc, bytes, password) {
+  // Locked PDFs are unlocked once on open, so every later step works on a plain copy.
+  try {
+    await PDFDocument.load(bytes, { updateMetadata: false });
+  } catch (e) {
+    if (!/encrypt/i.test(e.message)) throw e;
+    // pdf.js checks the password first; it raises PasswordException when it's missing or wrong.
+    const probe = await pdfjsLib.getDocument({ data: bytes.slice(), password: password || '' }).promise;
+    probe.destroy();
+    const { decryptPdf } = await import('./qpdf.js');
+    bytes = await decryptPdf(bytes, password || '');
+  }
   // pdf.js may detach the buffer it is given, so it gets its own copy.
   const js = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-  // Fail early on PDFs pdf-lib cannot edit (encrypted ones).
-  await PDFDocument.load(bytes, { updateMetadata: false });
   const srcIdx = doc.sources.length;
   doc.sources.push({ kind: 'pdf', bytes, js });
   for (let i = 0; i < js.numPages; i++) {
@@ -68,7 +78,7 @@ export async function renderPage(doc, page, targetWidth, extraRotate = page.rota
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await p.render({ canvasContext: ctx, viewport }).promise;
+    await p.render({ canvasContext: ctx, viewport, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
     return { canvas, viewport, pageRotate: p.rotate, dpr };
   }
   // Image page: build a viewport-like mapping by hand (PDF y goes up).
@@ -205,9 +215,55 @@ export async function buildPdf(doc, pageFilter = null) {
       page.drawImage(imgCache.get(key), { x: 0, y: 0, width: src.w, height: src.h });
     }
     for (const a of pg.annots) await drawAnnot(out, page, a, font, baseRotate, imgCache);
+    // Text read from a scan goes in as invisible text, so the PDF can be searched and copied.
+    if (pg.ocr) {
+      const f = await font({});
+      for (const o of pg.ocr) {
+        if (o.edited) continue;
+        const t = o.text.replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
+        if (!t.trim()) continue;
+        page.drawText(t, { x: o.x, y: o.y, size: o.size, font: f, opacity: 0 });
+      }
+    }
     page.setRotation(degrees((baseRotate + pg.rotate) % 360));
   }
+  keepFormFields(out, loaded);
   return out.save({ useObjectStreams: true });
+}
+
+// Copying pages leaves form fields behind, so link the copied widgets back into a form.
+function keepFormFields(out, loaded) {
+  const fields = [];
+  const seen = new Set();
+  for (const page of out.getPages()) {
+    const annots = page.node.lookup(PDFName.of('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    for (let i = 0; i < annots.size(); i++) {
+      let ref = annots.get(i);
+      let dict = out.context.lookup(ref);
+      if (!(dict instanceof PDFDict) || dict.get(PDFName.of('Subtype'))?.toString() !== '/Widget') continue;
+      for (let d = 0; d < 20; d++) {
+        const parent = dict.get(PDFName.of('Parent'));
+        if (!(parent instanceof PDFRef)) break;
+        ref = parent; dict = out.context.lookup(ref);
+      }
+      if (ref instanceof PDFRef && !seen.has(ref.toString())) { seen.add(ref.toString()); fields.push(ref); }
+    }
+  }
+  if (!fields.length) return;
+  const form = out.context.obj({ Fields: fields });
+  for (const src of loaded.values()) {
+    const af = src.catalog.lookup(PDFName.of('AcroForm'));
+    if (!(af instanceof PDFDict)) continue;
+    const copier = PDFObjectCopier.for(src.context, out.context);
+    for (const k of ['DR', 'DA', 'Q']) {
+      const v = af.get(PDFName.of(k));
+      if (v) form.set(PDFName.of(k), copier.copy(v));
+    }
+    break;
+  }
+  form.set(PDFName.of('NeedAppearances'), PDFBool.False);
+  out.catalog.set(PDFName.of('AcroForm'), out.context.register(form));
 }
 
 async function drawAnnot(out, page, a, font, baseRotate, imgCache) {
@@ -260,7 +316,7 @@ export async function compressPdf(bytes, quality = 0.6, dpi = 110, onProgress) {
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, c.width, c.height);
-    await p.render({ canvasContext: ctx, viewport: vp }).promise;
+    await p.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
     const jpg = await out.embedJpg(dataUrlToBytes(c.toDataURL('image/jpeg', quality)));
     const page = out.addPage([base.width, base.height]);
     page.drawImage(jpg, { x: 0, y: 0, width: base.width, height: base.height });

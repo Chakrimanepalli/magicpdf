@@ -8,6 +8,12 @@ Offline PDF editor and document scanner. Everything runs on the phone: no server
 - Rotate, reorder, delete and extract pages; merge PDFs; images to PDF
 - Compress (turns pages into images, so text stops being selectable)
 - Scan with the camera: finds page edges, flattens, Auto / Original / Grey / B&W looks, rotate, multi-page to PDF
+- Paragraphs: edit a whole block of lines; text re-wraps in the original font (a longer paragraph can run into text below it)
+- Offline OCR for scanned pages (English, tesseract.js, `src/ocr.js`); the saved PDF gets a hidden text layer so it can be searched and copied
+- Fill and tick form fields (`src/forms.js`); fields stay fillable in the saved PDF
+- Open locked PDFs and save with a password (AES-256 via qpdf compiled to WebAssembly, `src/qpdf.js`)
+- Export as JPG pictures or a Word file (text and paragraphs only, `src/convert.js`)
+- Android: open PDFs from other apps with "Open with" or Share
 
 ## Stack
 Vite + plain JS, pdf.js (rendering), pdf-lib (writing), Capacitor 9 for Android.

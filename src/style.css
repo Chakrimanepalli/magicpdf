@@ -109,3 +109,7 @@ button[disabled] { opacity: .35; pointer-events: none; }
 .fontpill { font-size: 12px; padding: 6px 10px; border-radius: 999px; background: var(--soft); color: var(--brand); font-weight: 600; white-space: nowrap; }
 .chip.primary { background: var(--grad); color: #fff; }
 #app.fixed { height: 100vh; height: 100dvh; overflow: hidden; }
+.inline-edit.multi { padding: 6px 8px; line-height: 1.35; resize: none; }
+.optlist { display: flex; flex-wrap: wrap; gap: 8px; }
+.sheet { display: flex; flex-direction: column; gap: 8px; }
+.tile.flat { box-shadow: none; border: 1px solid var(--line); padding: 10px 12px; }

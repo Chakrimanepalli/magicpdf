@@ -5,7 +5,10 @@ import {
 import { detectCorners, warp, applyFilter, rotateCanvas } from './scanner.js';
 import { App } from '@capacitor/app';
 import { readLines, replaceLine } from './pdfedit.js';
-import { pickFiles, fileToBytes, takePhoto, pickImagesAsDataUrls, savePdf } from './platform.js';
+import { recognizeLines } from './ocr.js';
+import { readFields, setField } from './forms.js';
+import { pdfToImages, pdfToDocx } from './convert.js';
+import { pickFiles, fileToBytes, takePhoto, pickImagesAsDataUrls, savePdf, saveFiles, listenForOpenedFiles } from './platform.js';
 
 const app = document.getElementById('app');
 let doc = null;
@@ -41,7 +44,6 @@ async function run(text, fn) {
 }
 function errorText(e) {
   const m = String(e && e.message || e);
-  if (/encrypt|password/i.test(m)) return 'This PDF is password protected, so it can’t be edited.';
   if (/Invalid PDF|No PDF header/i.test(m)) return 'That file doesn’t look like a PDF.';
   return 'Something went wrong: ' + m.slice(0, 120);
 }
@@ -53,6 +55,17 @@ function modal(content, { onClose } = {}) {
   root.append(wrap);
   return close;
 }
+function pickOption(title, options, current) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); close(); } };
+    const close = modal(h('div', {}, h('h3', {}, title),
+      h('div', { class: 'optlist' }, ...options.map((o) => h('button', { class: 'chip' + (o === current ? ' on' : ''), onclick: () => finish(o) }, o))),
+      h('div', { class: 'row end' }, h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancel'))),
+    { onClose: () => finish(null) });
+  });
+}
+
 function askText(title, initial = '') {
   return new Promise((resolve) => {
     const input = h('textarea', { class: 'input', rows: 3 });
@@ -82,6 +95,8 @@ const ICONS = {
   erase: '<svg viewBox="0 0 24 24"><path d="M7 20h13M5 15l9-9 5 5-9 9H8z"/></svg>',
   move: '<svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>',
   undo: '<svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3"/></svg>',
+  form: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h3M14 15l1.5 1.5L19 13"/></svg>',
+  word: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13l1.5 5 2.5-4 2.5 4 1.5-5"/></svg>',
   chev: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
@@ -115,11 +130,44 @@ function tile(ic, title, sub, onclick, tone = '') {
 async function openPdf() {
   const [file] = await pickFiles({ accept: 'application/pdf,.pdf' });
   if (!file) return;
-  await run('Opening…', async () => {
-    const d = newDoc(file.name.replace(/\.pdf$/i, ''));
-    await addPdfSource(d, await fileToBytes(file));
-    doc = d;
-    showEditor();
+  await openBytes(await fileToBytes(file), file.name);
+}
+async function openBytes(bytes, name) {
+  const d = newDoc(name.replace(/\.pdf$/i, ''));
+  if (await addPdf(d, bytes, name)) { doc = d; showEditor(); }
+}
+
+// Adds a PDF, asking for its password when it's locked. Returns false if the user gives up.
+async function addPdf(d, bytes, name) {
+  let password;
+  for (;;) {
+    try {
+      busy(true, password === undefined ? 'Opening…' : 'Unlocking…');
+      await addPdfSource(d, bytes, password);
+      return true;
+    } catch (e) {
+      if (e.name !== 'PasswordException') { busy(false); toast(errorText(e)); return false; }
+      busy(false);
+      password = await askPassword(name, password !== undefined);
+      if (password == null) return false;
+    } finally { busy(false); }
+  }
+}
+function askPassword(name, wrong) {
+  return new Promise((resolve) => {
+    const input = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'Password' });
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); close(); } };
+    const close = modal(h('div', {},
+      h('h3', {}, '🔒 This PDF is locked'),
+      h('p', { class: 'muted' }, wrong ? 'That password didn’t work. Try again.' : `Type the password for ${name}.`),
+      input,
+      h('div', { class: 'row end' },
+        h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: () => finish(input.value) }, 'Unlock'))),
+    { onClose: () => finish(null) });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(input.value); });
+    setTimeout(() => input.focus(), 50);
   });
 }
 async function mergePdfs() {
@@ -127,7 +175,7 @@ async function mergePdfs() {
   if (!files.length) return;
   await run('Merging…', async () => {
     const d = newDoc('merged');
-    for (const f of files) await addPdfSource(d, await fileToBytes(f));
+    for (const f of files) if (!(await addPdf(d, await fileToBytes(f), f.name))) return;
     doc = d;
     showEditor();
     toast(files.length + ' files joined. Drag order with the arrows, then Save.');
@@ -157,7 +205,7 @@ function showEditor() {
     h('header', { class: 'top' },
       h('button', { class: 'btn ghost', onclick: () => { if (confirm('Close this PDF? Unsaved changes will be lost.')) showHome(); } }, '‹ Back'),
       h('div', { class: 'title', onclick: renameDoc }, doc.name + '.pdf'),
-      h('button', { class: 'btn primary', onclick: saveDoc }, 'Save')),
+      h('button', { class: 'btn primary', onclick: saveSheet }, 'Save')),
     h('div', { class: 'subbar' }, sel,
       h('button', { class: 'btn ghost small', onclick: () => { if (selected.size === doc.pages.length) selected.clear(); else doc.pages.forEach((p) => selected.add(p.id)); refresh(); } }, 'Select all')),
     h('main', { class: 'editor' }, grid),
@@ -212,7 +260,7 @@ function showEditor() {
   async function addMorePdf() {
     const files = await pickFiles({ accept: 'application/pdf,.pdf', multiple: true });
     if (!files.length) return;
-    await run('Adding…', async () => { for (const f of files) await addPdfSource(doc, await fileToBytes(f)); drawGrid(); });
+    await run('Adding…', async () => { for (const f of files) await addPdf(doc, await fileToBytes(f), f.name); drawGrid(); });
   }
   async function addMoreImages() {
     const urls = await pickImagesAsDataUrls();
@@ -254,6 +302,59 @@ function showEditor() {
 async function renameDoc() {
   const name = await askText('File name', doc.name);
   if (name) { doc.name = name.replace(/\.pdf$/i, ''); showEditor(); }
+}
+
+// Save choices: plain PDF, locked PDF, pictures, or Word.
+function saveSheet() {
+  const close = modal(h('div', { class: 'sheet' },
+    h('h3', {}, 'Save or convert'),
+    sheetItem('open', 'Save PDF', 'With all your changes', () => { close(); saveDoc(); }),
+    sheetItem('lock', 'Save with a password', 'Needs the password to open', () => { close(); saveLocked(); }),
+    sheetItem('image', 'Pages as pictures', 'One JPG for each page', () => { close(); exportImages(); }),
+    sheetItem('word', 'Word document', 'Text and paragraphs; layout is simplified', () => { close(); exportWord(); }),
+  ));
+}
+function sheetItem(ic, title, sub, onclick) {
+  return h('button', { class: 'tile flat', onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)));
+}
+async function saveLocked() {
+  const pw = await askNewPassword();
+  if (!pw) return;
+  await run('Locking…', async () => {
+    const { encryptPdf } = await import('./qpdf.js');
+    const bytes = await encryptPdf(await buildPdf(doc), pw);
+    toast(await savePdf(bytes, doc.name + '-locked'));
+  });
+}
+function askNewPassword() {
+  return new Promise((resolve) => {
+    const a = h('input', { class: 'input', type: 'password', placeholder: 'New password', autocomplete: 'new-password' });
+    const b = h('input', { class: 'input', type: 'password', placeholder: 'Type it again', autocomplete: 'new-password', style: 'margin-top:8px' });
+    const msg = h('p', { class: 'muted small' }, 'Keep it safe. There is no way to open the file without it.');
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); close(); } };
+    const ok = () => {
+      if (a.value.length < 4) { msg.textContent = 'Use at least 4 characters.'; return; }
+      if (a.value !== b.value) { msg.textContent = 'The two passwords don’t match.'; return; }
+      finish(a.value);
+    };
+    const close = modal(h('div', {}, h('h3', {}, 'Lock this PDF'), a, b, msg,
+      h('div', { class: 'row end' }, h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancel'), h('button', { class: 'btn primary', onclick: ok }, 'Lock and save'))),
+    { onClose: () => finish(null) });
+    setTimeout(() => a.focus(), 50);
+  });
+}
+async function exportImages() {
+  await run('Making pictures…', async () => {
+    const files = await pdfToImages(await buildPdf(doc), doc.name, (i, n) => busy(true, `Making pictures… ${i} of ${n}`));
+    toast(await saveFiles(files, 'Save or share pictures'));
+  });
+}
+async function exportWord() {
+  await run('Making Word file…', async () => {
+    const file = await pdfToDocx(await buildPdf(doc), doc.name, (i, n) => busy(true, `Making Word file… ${i} of ${n}`));
+    toast(await saveFiles([file], 'Save or share Word file'));
+  });
 }
 
 async function saveDoc() {
@@ -326,6 +427,7 @@ async function showPage(index) {
   const imgCache = new Map();
   let lines = null; // the page's own text lines, loaded when "Edit text" is first used
   let editing = null; // line open in the inline editor
+  let fields = null; // the page's form boxes, loaded when "Fill form" is first used
   let sel = null; // selected item in Move mode
 
   const toView = (x, y) => viewport.convertToViewportPoint(x, y);
@@ -375,6 +477,15 @@ async function showPage(index) {
         octx.fillStyle = ln.editable ? 'rgba(99,102,241,.06)' : 'transparent';
         octx.setLineDash(ln.editable ? [] : [4, 4]);
         octx.beginPath(); octx.roundRect(x1 - 3, y1 - 2, x2 - x1 + 6, y2 - y1 + 4, 4); octx.fill(); octx.stroke();
+      }
+      octx.restore();
+    }
+    if (tool === 'form' && fields) {
+      octx.save(); octx.lineWidth = 2;
+      for (const f of fields) {
+        const [x1, y1, x2, y2] = rectBox(f.rect);
+        octx.strokeStyle = 'rgba(217,119,6,.8)'; octx.fillStyle = 'rgba(251,191,36,.12)';
+        octx.beginPath(); octx.roundRect(x1, y1, x2 - x1, y2 - y1, 4); octx.fill(); octx.stroke();
       }
       octx.restore();
     }
@@ -430,9 +541,12 @@ async function showPage(index) {
     redraw();
     const k = overlay.getBoundingClientRect().width / overlay.width;
     const [x1, y1, x2, y2] = lineBox(ln);
-    const fs = Math.max(12, (y2 - y1) * k * 0.72);
-    const input = h('input', { class: 'inline-edit', value: ln.text, enterkeyhint: 'done' });
-    input.style.cssText = `left:${x1 * k - 4}px;top:${y1 * k - 4}px;min-width:${(x2 - x1) * k + 8}px;height:${(y2 - y1) * k + 8}px;font-size:${fs}px;font-weight:${ln.bold ? 700 : 400};font-style:${ln.italic ? 'italic' : 'normal'};font-family:${/courier|mono|consol/i.test(ln.font) ? 'monospace' : /times|serif|georgia|garamond|roman|cambria/i.test(ln.font) && !/sans/i.test(ln.font) ? 'serif' : 'sans-serif'}`;
+    const multi = ln.lines > 1;
+    const fs = Math.max(13, ((y2 - y1) / (ln.lines || 1)) * k * 0.62);
+    const input = multi ? h('textarea', { class: 'inline-edit multi' }) : h('input', { class: 'inline-edit', enterkeyhint: 'done' });
+    input.value = ln.text;
+    const boxW = Math.max((x2 - x1) * k + 8, multi ? 220 : 0);
+    input.style.cssText = `left:${Math.max(0, x1 * k - 4)}px;top:${y1 * k - 4}px;${multi ? 'width' : 'min-width'}:${boxW}px;${multi ? 'min-height:' + Math.max(90, (y2 - y1) * k + 30) : 'height:' + ((y2 - y1) * k + 8)}px;font-size:${fs}px;font-weight:${ln.bold ? 700 : 400};font-style:${ln.italic ? 'italic' : 'normal'};font-family:${/courier|mono|consol/i.test(ln.font) ? 'monospace' : /times|serif|georgia|garamond|roman|cambria/i.test(ln.font) && !/sans/i.test(ln.font) ? 'serif' : 'sans-serif'}`;
     stage.append(input);
     optsEl.innerHTML = '';
     optsEl.append(
@@ -442,7 +556,7 @@ async function showPage(index) {
     );
     input.focus(); input.select();
     let closed = false;
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(true); if (e.key === 'Escape') close(false); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !multi) close(true); if (e.key === 'Escape') close(false); });
     async function close(save) {
       if (closed) return; closed = true;
       const text = input.value;
@@ -452,7 +566,72 @@ async function showPage(index) {
     }
   }
 
+  function rectBox([a, b, c, d]) {
+    const p1 = toView(a, b), p2 = toView(c, d);
+    return [Math.min(p1[0], p2[0]), Math.min(p1[1], p2[1]), Math.max(p1[0], p2[0]), Math.max(p1[1], p2[1])];
+  }
+  async function fillField(f) {
+    let value;
+    if (f.kind === 'check') value = !f.value;
+    else if (f.kind === 'radio') value = f.onValue;
+    else if (f.kind === 'choice') value = await pickOption(f.name, f.options, f.value);
+    else value = await askText(f.name, f.value);
+    if (value == null || value === f.value) return;
+    await run('Filling…', async () => {
+      const src = doc.sources[page.src];
+      const before = src.bytes;
+      const bytes = await setField(before, f.name, value);
+      doc.textHistory = doc.textHistory || [];
+      doc.textHistory.push({ pageId: page.id, src: page.src, bytes: before, annLen: page.annots.length });
+      await replaceSourceBytes(doc, page.src, bytes);
+    });
+    showPage(index);
+  }
+
+  // Scanned pages: the recognised line is covered with its paper colour and retyped.
+  function commitOcrLine(ln, text) {
+    const o = ln.ref;
+    const { bg, ink } = sampleColors(lineBox(ln));
+    const group = 'o' + Math.random().toString(36).slice(2);
+    const pad = o.size * 0.12;
+    page.annots.push({ type: 'rect', color: bg, group, x: o.x - pad, y: o.y - o.size * 0.25 - pad, w: o.w + pad * 2, h: o.size * 1.15 + pad * 2 });
+    if (text.trim()) page.annots.push({ type: 'text', text, x: o.x, y: o.y, size: o.size, color: ink, rot: 0, group });
+    o.edited = true; o.text = text;
+    ln.text = text;
+    lines = null;
+    setTool('edit');
+  }
+  function sampleColors([x1, y1, x2, y2]) {
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    const at = (x, y) => g.getImageData(Math.max(0, Math.min(canvas.width - 1, Math.round(x))), Math.max(0, Math.min(canvas.height - 1, Math.round(y))), 1, 1).data;
+    const lum = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    const ring = [at(x1 - 4, y1 - 4), at(x2 + 4, y1 - 4), at(x1 - 4, y2 + 4), at(x2 + 4, y2 + 4), at((x1 + x2) / 2, y1 - 5), at((x1 + x2) / 2, y2 + 5)].sort((a, b) => lum(b) - lum(a));
+    const bg = ring[1];
+    const w = Math.max(1, Math.round(x2 - x1)), hh = Math.max(1, Math.round(y2 - y1));
+    const d = g.getImageData(Math.max(0, Math.round(x1)), Math.max(0, Math.round(y1)), w, hh).data;
+    let ink = [0, 0, 0], best = 999;
+    for (let i = 0; i < d.length; i += 16) { const l = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; if (l < best) { best = l; ink = [d[i], d[i + 1], d[i + 2]]; } }
+    const hex = (c) => '#' + [c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+    return { bg: hex(bg), ink: lum(bg) - best < 40 ? '#000000' : hex(ink) };
+  }
+  async function runOcr() {
+    await run('Reading text…', async () => {
+      const r = await renderPage(doc, page, 1300, 0);
+      const found = await recognizeLines(r.canvas);
+      page.ocr = found.map((l) => {
+        const [x, y] = r.viewport.convertToPdfPoint(l.bbox.x0, (l.baseline.y0 + l.baseline.y1) / 2);
+        const [x2, top] = r.viewport.convertToPdfPoint(l.bbox.x1, l.bbox.y0);
+        const size = Math.max(4, (top - y) / 0.72);
+        return { text: l.text, x, y, w: x2 - x, size, edited: false };
+      });
+      toast(page.ocr.length ? `Found ${page.ocr.length} lines of text` : 'No text found on this page');
+      lines = null;
+      await setTool('edit');
+    });
+  }
+
   async function commitLine(ln, text) {
+    if (ln.ocr) return commitOcrLine(ln, text);
     const src = doc.sources[page.src];
     const before = src.bytes;
     let r = await replaceLine(before, page.index, ln.id, text, false);
@@ -464,7 +643,7 @@ async function showPage(index) {
     doc.textHistory = doc.textHistory || [];
     doc.textHistory.push({ pageId: page.id, src: page.src, bytes: before, annLen: page.annots.length });
     await replaceSourceBytes(doc, page.src, r.bytes);
-    toast(r.similar ? 'Changed, with the closest matching font for the new letters' : 'Text changed');
+    toast(r.similar ? 'Changed, with the closest matching font for the new letters' : r.grew ? 'Changed. The paragraph got longer, so check it doesn’t run into the text below.' : 'Text changed');
     showPage(index);
   }
 
@@ -514,6 +693,10 @@ async function showPage(index) {
       }
       if (sel) { overlay.setPointerCapture(e.pointerId); dragFrom = toPdf(px, py); }
       renderTools(); redraw();
+    } else if (tool === 'form') {
+      const f = fields && fields.find((ff) => inBox([px, py], rectBox(ff.rect), 4));
+      if (f) await fillField(f);
+      else if (fields && fields.length) toast('Tap a yellow box to fill it in');
     } else if (tool === 'edit') {
       if (!lines || editing) return;
       const ln = lines.find((l) => inBox([px, py], lineBox(l), 8));
@@ -580,9 +763,19 @@ async function showPage(index) {
 
   async function setTool(id) {
     tool = id; sel = null;
+    if (id === 'form' && !fields) {
+      const src = doc.sources[page.src];
+      fields = src.kind === 'pdf' ? await readFields(src.bytes, page.index) : [];
+    }
     if (id === 'edit' && !lines) {
       const src = doc.sources[page.src];
       lines = src.kind === 'pdf' ? await readLines(src.bytes, page.index).catch(() => []) : [];
+      if (!lines.length && page.ocr) {
+        lines = page.ocr.map((o, id) => ({
+          id, text: o.text, ocr: true, ref: o, editable: true, lines: 1, font: 'Helvetica', size: o.size,
+          corners: [[o.x, o.y - o.size * 0.25], [o.x + o.w, o.y - o.size * 0.25], [o.x + o.w, o.y + o.size * 0.85], [o.x, o.y + o.size * 0.85]],
+        })).filter((l) => !l.ref.edited || l.text.trim());
+      }
     }
     renderTools(); redraw();
   }
@@ -591,7 +784,7 @@ async function showPage(index) {
     toolsEl.innerHTML = '';
     const T = (id, ic, label) => h('button', { class: 'tool' + (tool === id ? ' on' : ''), onclick: () => setTool(id) }, icon(ic), h('span', {}, label));
     toolsEl.append(
-      T('edit', 'edit', 'Edit text'), T('text', 'text', 'Add text'), T('sign', 'sign', 'Sign'), T('pen', 'pen', 'Draw'),
+      T('edit', 'edit', 'Edit text'), T('form', 'form', 'Fill form'), T('text', 'text', 'Add text'), T('sign', 'sign', 'Sign'), T('pen', 'pen', 'Draw'),
       T('highlight', 'highlight', 'Highlight'), T('image', 'pic', 'Image'), T('whiteout', 'erase', 'Erase'), T('move', 'move', 'Move'),
       h('button', { class: 'tool', onclick: undo }, icon('undo'), h('span', {}, 'Undo')),
     );
@@ -602,8 +795,11 @@ async function showPage(index) {
       if (tool === 'pen') optsEl.append(...[1, 2, 4].map((w, i) => h('button', { class: 'chip' + (w === penWidth ? ' on' : ''), onclick: () => { penWidth = w; renderTools(); } }, ['Thin', 'Medium', 'Thick'][i])));
       if (tool === 'text') { optsEl.append(...[10, 14, 20].map((s, i) => h('button', { class: 'chip' + (s === textSize ? ' on' : ''), onclick: () => { textSize = s; renderTools(); } }, ['Small', 'Normal', 'Large'][i]))); note('Tap the page to place text'); }
     } else if (tool === 'edit') {
-      if (lines && lines.length) note('Tap any line to edit it in place. Its own font and style are kept.');
-      else note(doc.sources[page.src].kind === 'pdf' ? 'This page has no editable text (it may be a scanned image). Use Erase and Add text instead.' : 'This page is a photo, so its text can’t be edited. Use Erase and Add text instead.');
+      if (lines && lines.length && !lines[0].ocr) note('Tap any line or paragraph to edit it in place. Its own font and style are kept.');
+      else if (lines && lines.length) { note('Tap a line to change it'); optsEl.append(h('button', { class: 'chip', onclick: runOcr }, 'Read again')); }
+      else { note('No text on this page yet. It looks like a scan or photo.'); optsEl.append(h('button', { class: 'chip primary', onclick: runOcr }, 'Read text (OCR)')); }
+    } else if (tool === 'form') {
+      note(fields && fields.length ? `Tap a yellow box to type in it or tick it (${fields.length} on this page)` : 'This page has no form boxes. Use Add text to type anywhere.');
     } else if (tool === 'sign') {
       note(savedSignature ? 'Tap the page to place your signature' : 'Tap the page, then draw your signature');
       if (savedSignature) optsEl.append(h('button', { class: 'chip', onclick: async () => { const s = await drawSignature(); if (s) savedSignature = s; renderTools(); } }, 'New signature'));
@@ -628,7 +824,7 @@ async function showPage(index) {
     }
   }
   function resize(a, k) { a.w *= k; a.h *= k; }
-  if (tool === 'edit') await setTool('edit'); else { renderTools(); redraw(); }
+  if (tool === 'edit' || tool === 'form') await setTool(tool); else { renderTools(); redraw(); }
 }
 
 function drawSignature() {
@@ -813,6 +1009,12 @@ async function cropScreen(url) {
 }
 
 showHome();
+
+// A PDF tapped or shared in another app opens straight into the editor.
+listenForOpenedFiles(async (bytes, name) => {
+  if (doc && !confirm(`Open ${name}? Changes to ${doc.name}.pdf that aren't saved will be lost.`)) return;
+  await openBytes(bytes, name);
+});
 
 // Android back button: close an open dialog, else go back one screen.
 App.addListener('backButton', () => {

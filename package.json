@@ -4,10 +4,10 @@
   "description": "MagicPDF: offline PDF editor and document scanner",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/copy-assets.mjs && vite build",
     "preview": "vite preview",
-    "android:sync": "vite build && cap sync android",
-    "deploy:web": "vite build && wrangler deploy"
+    "android:sync": "npm run build && cap sync android",
+    "deploy:web": "npm run build && wrangler deploy"
   },
   "author": "",
   "license": "UNLICENSED",
@@ -17,8 +17,12 @@
     "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
+    "@neslinesli93/qpdf-wasm": "^0.3.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "fflate": "^0.8.4",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^3.11.174"
+    "pdfjs-dist": "^3.11.174",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
