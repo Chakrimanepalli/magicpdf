@@ -105,6 +105,49 @@ function imageViewport(w, h, scale, rot) {
   return { convertToViewportPoint: toView, convertToPdfPoint: toPdf, scale };
 }
 
+const STD_FONTS = {
+  Helvetica: StandardFonts.Helvetica, HelveticaB: StandardFonts.HelveticaBold,
+  HelveticaI: StandardFonts.HelveticaOblique, HelveticaBI: StandardFonts.HelveticaBoldOblique,
+  Times: StandardFonts.TimesRoman, TimesB: StandardFonts.TimesRomanBold,
+  TimesI: StandardFonts.TimesRomanItalic, TimesBI: StandardFonts.TimesRomanBoldItalic,
+  Courier: StandardFonts.Courier, CourierB: StandardFonts.CourierBold,
+  CourierI: StandardFonts.CourierOblique, CourierBI: StandardFonts.CourierBoldOblique,
+};
+
+// Lines of existing text on a PDF page, in PDF space, for "Edit text".
+export async function getTextRuns(doc, pg) {
+  const src = doc.sources[pg.src];
+  if (src.kind !== 'pdf') return [];
+  const p = await src.js.getPage(pg.index + 1);
+  const tc = await p.getTextContent();
+  const runs = [];
+  for (const it of tc.items) {
+    if (!it.str || !it.str.trim() || !it.transform) continue;
+    const [a, b, , d, e, f] = it.transform;
+    const size = Math.hypot(a, b) || Math.abs(d);
+    if (size < 2 || Math.abs(b) > 0.01 * size) continue; // horizontal text only
+    const st = tc.styles[it.fontName] || {};
+    let name = '';
+    try { if (p.commonObjs.has(it.fontName)) name = p.commonObjs.get(it.fontName).name || ''; } catch (e) { /* font not loaded */ }
+    const fam = /courier|mono|consol/i.test(name + st.fontFamily) ? 'Courier'
+      : /times|serif|roman|georgia|garamond|cambria/i.test(name) || st.fontFamily === 'serif' ? 'Times' : 'Helvetica';
+    const run = {
+      x: e, y: f, w: it.width, size, str: it.str, font: fam,
+      bold: /bold|black|heavy|semibold/i.test(name), italic: /italic|oblique/i.test(name),
+      ascent: st.ascent || 0.8, descent: st.descent || -0.2,
+    };
+    const last = runs[runs.length - 1];
+    // Join pieces of the same line that sit next to each other.
+    if (last && Math.abs(last.y - run.y) < size * 0.2 && Math.abs(last.size - size) < 0.5 && last.font === run.font
+      && run.x >= last.x + last.w - size * 0.3 && run.x - (last.x + last.w) < size * 0.6) {
+      const gap = run.x - (last.x + last.w);
+      last.str += (gap > size * 0.15 && !last.str.endsWith(' ') ? ' ' : '') + run.str;
+      last.w = run.x + run.w - last.x;
+    } else runs.push(run);
+  }
+  return runs;
+}
+
 function hexToRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
   return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
@@ -126,7 +169,13 @@ async function embedDataUrl(out, dataUrl) {
 // Builds the final PDF. pageFilter lets "extract selected pages" reuse this.
 export async function buildPdf(doc, pageFilter = null) {
   const out = await PDFDocument.create();
-  const font = await out.embedFont(StandardFonts.Helvetica);
+  const fonts = new Map();
+  const font = async (a) => {
+    const fam = a.font || 'Helvetica';
+    const key = fam + (a.bold ? 'B' : '') + (a.italic ? 'I' : '');
+    if (!fonts.has(key)) fonts.set(key, await out.embedFont(STD_FONTS[key] || StandardFonts.Helvetica));
+    return fonts.get(key);
+  };
   const loaded = new Map();
   const imgCache = new Map();
   const pages = pageFilter ? doc.pages.filter(pageFilter) : doc.pages;
@@ -152,6 +201,7 @@ export async function buildPdf(doc, pageFilter = null) {
 }
 
 async function drawAnnot(out, page, a, font, baseRotate, imgCache) {
+  if (a.hidden) return;
   if (a.type === 'ink' || a.type === 'highlight') {
     const color = hexToRgb(a.color);
     const opacity = a.type === 'highlight' ? 0.35 : 1;
@@ -168,10 +218,15 @@ async function drawAnnot(out, page, a, font, baseRotate, imgCache) {
       });
     }
   } else if (a.type === 'text') {
-    page.drawText(a.text, {
-      x: a.x, y: a.y, size: a.size, font, color: hexToRgb(a.color),
-      rotate: degrees(a.rot || 0), lineHeight: a.size * 1.2,
-    });
+    const f = await font(a);
+    const opts = { x: a.x, y: a.y, size: a.size, font: f, color: hexToRgb(a.color), rotate: degrees(a.rot || 0), lineHeight: a.size * 1.2 };
+    try {
+      page.drawText(a.text, opts);
+    } catch (e) {
+      // Built-in PDF fonts only cover Western letters; swap the rest.
+      const safe = a.text.replace(/\u20B9/g, 'Rs').replace(/[^\n\x20-\xFF]/g, '?');
+      page.drawText(safe, opts);
+    }
   } else if (a.type === 'image') {
     if (!imgCache.has(a.dataUrl)) imgCache.set(a.dataUrl, await embedDataUrl(out, a.dataUrl));
     page.drawImage(imgCache.get(a.dataUrl), { x: a.x, y: a.y, width: a.w, height: a.h, rotate: degrees(a.rot || 0) });
