@@ -1,0 +1,6 @@
+{
+  "appId": "com.chakrimanepalli.magicpdf",
+  "appName": "MagicPDF",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

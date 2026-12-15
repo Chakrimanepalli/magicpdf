@@ -1,0 +1,211 @@
+// PDF loading, rendering and saving. pdf.js renders, pdf-lib writes.
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.js';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.js?url';
+import { PDFDocument, StandardFonts, rgb, degrees, LineCapStyle } from 'pdf-lib';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+// A working document is a list of page refs into one or more source PDFs.
+export function newDoc(name) {
+  return { name: name || 'document', sources: [], pages: [] };
+}
+
+export async function addPdfSource(doc, bytes) {
+  // pdf.js may detach the buffer it is given, so it gets its own copy.
+  const js = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  // Fail early on PDFs pdf-lib cannot edit (encrypted ones).
+  await PDFDocument.load(bytes, { updateMetadata: false });
+  const srcIdx = doc.sources.length;
+  doc.sources.push({ kind: 'pdf', bytes, js });
+  for (let i = 0; i < js.numPages; i++) {
+    doc.pages.push({ src: srcIdx, index: i, rotate: 0, annots: [], id: Math.random().toString(36).slice(2) });
+  }
+  return js.numPages;
+}
+
+// An image page (from the scanner or the gallery). Width in points defaults to A4 width.
+export async function addImageSource(doc, dataUrl) {
+  const img = await loadImage(dataUrl);
+  const w = 595.28;
+  const h = (img.naturalHeight / img.naturalWidth) * w;
+  const srcIdx = doc.sources.length;
+  doc.sources.push({ kind: 'image', dataUrl, w, h, img });
+  doc.pages.push({ src: srcIdx, index: 0, rotate: 0, annots: [], id: Math.random().toString(36).slice(2) });
+}
+
+export function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+// Renders a page into a canvas. extraRotate is the user's rotation on top.
+// Returns { canvas, viewport } where viewport maps between screen and PDF space.
+export async function renderPage(doc, page, targetWidth, extraRotate = page.rotate) {
+  const src = doc.sources[page.src];
+  const canvas = document.createElement('canvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (src.kind === 'pdf') {
+    const p = await src.js.getPage(page.index + 1);
+    const base = p.getViewport({ scale: 1, rotation: (p.rotate + extraRotate) % 360 });
+    const scale = (targetWidth / base.width) * dpr;
+    const viewport = p.getViewport({ scale, rotation: (p.rotate + extraRotate) % 360 });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await p.render({ canvasContext: ctx, viewport }).promise;
+    return { canvas, viewport, pageRotate: p.rotate, dpr };
+  }
+  // Image page: build a viewport-like mapping by hand (PDF y goes up).
+  const rot = extraRotate % 360;
+  const swap = rot === 90 || rot === 270;
+  const scale = (targetWidth / (swap ? src.h : src.w)) * dpr;
+  const cw = Math.floor((swap ? src.h : src.w) * scale);
+  const ch = Math.floor((swap ? src.w : src.h) * scale);
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.save();
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  const dw = src.w * scale, dh = src.h * scale;
+  ctx.drawImage(src.img, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
+  const viewport = imageViewport(src.w, src.h, scale, rot);
+  return { canvas, viewport, pageRotate: 0, dpr };
+}
+
+function imageViewport(w, h, scale, rot) {
+  // PDF point (x, y-up) -> canvas pixel, rotated clockwise by rot.
+  const toView = (x, y) => {
+    const ux = x, uy = h - y; // y-down, unrotated
+    let vx, vy;
+    if (rot === 0) { vx = ux; vy = uy; }
+    else if (rot === 90) { vx = h - uy; vy = ux; }
+    else if (rot === 180) { vx = w - ux; vy = h - uy; }
+    else { vx = uy; vy = w - ux; }
+    return [vx * scale, vy * scale];
+  };
+  const toPdf = (px, py) => {
+    const vx = px / scale, vy = py / scale;
+    let ux, uy;
+    if (rot === 0) { ux = vx; uy = vy; }
+    else if (rot === 90) { ux = vy; uy = h - vx; }
+    else if (rot === 180) { ux = w - vx; uy = h - vy; }
+    else { ux = w - vy; uy = vx; }
+    return [ux, h - uy];
+  };
+  return { convertToViewportPoint: toView, convertToPdfPoint: toPdf, scale };
+}
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
+function dataUrlToBytes(dataUrl) {
+  const b64 = dataUrl.split(',')[1];
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function embedDataUrl(out, dataUrl) {
+  const bytes = dataUrlToBytes(dataUrl);
+  return dataUrl.startsWith('data:image/png') ? out.embedPng(bytes) : out.embedJpg(bytes);
+}
+
+// Builds the final PDF. pageFilter lets "extract selected pages" reuse this.
+export async function buildPdf(doc, pageFilter = null) {
+  const out = await PDFDocument.create();
+  const font = await out.embedFont(StandardFonts.Helvetica);
+  const loaded = new Map();
+  const imgCache = new Map();
+  const pages = pageFilter ? doc.pages.filter(pageFilter) : doc.pages;
+  for (const pg of pages) {
+    const src = doc.sources[pg.src];
+    let page;
+    let baseRotate = 0;
+    if (src.kind === 'pdf') {
+      if (!loaded.has(pg.src)) loaded.set(pg.src, await PDFDocument.load(src.bytes, { updateMetadata: false }));
+      const [copied] = await out.copyPages(loaded.get(pg.src), [pg.index]);
+      page = out.addPage(copied);
+      baseRotate = page.getRotation().angle || 0;
+    } else {
+      page = out.addPage([src.w, src.h]);
+      const key = 'src' + pg.src;
+      if (!imgCache.has(key)) imgCache.set(key, await embedDataUrl(out, src.dataUrl));
+      page.drawImage(imgCache.get(key), { x: 0, y: 0, width: src.w, height: src.h });
+    }
+    for (const a of pg.annots) await drawAnnot(out, page, a, font, baseRotate, imgCache);
+    page.setRotation(degrees((baseRotate + pg.rotate) % 360));
+  }
+  return out.save({ useObjectStreams: true });
+}
+
+async function drawAnnot(out, page, a, font, baseRotate, imgCache) {
+  if (a.type === 'ink' || a.type === 'highlight') {
+    const color = hexToRgb(a.color);
+    const opacity = a.type === 'highlight' ? 0.35 : 1;
+    const pts = a.points;
+    if (pts.length === 1) pts.push([pts[0][0] + 0.1, pts[0][1]]);
+    for (let i = 1; i < pts.length; i++) {
+      page.drawLine({
+        start: { x: pts[i - 1][0], y: pts[i - 1][1] },
+        end: { x: pts[i][0], y: pts[i][1] },
+        thickness: a.width,
+        color,
+        opacity,
+        lineCap: LineCapStyle.Round,
+      });
+    }
+  } else if (a.type === 'text') {
+    page.drawText(a.text, {
+      x: a.x, y: a.y, size: a.size, font, color: hexToRgb(a.color),
+      rotate: degrees(a.rot || 0), lineHeight: a.size * 1.2,
+    });
+  } else if (a.type === 'image') {
+    if (!imgCache.has(a.dataUrl)) imgCache.set(a.dataUrl, await embedDataUrl(out, a.dataUrl));
+    page.drawImage(imgCache.get(a.dataUrl), { x: a.x, y: a.y, width: a.w, height: a.h, rotate: degrees(a.rot || 0) });
+  } else if (a.type === 'rect') {
+    page.drawRectangle({ x: a.x, y: a.y, width: a.w, height: a.h, color: hexToRgb(a.color) });
+  }
+}
+
+// Compress by turning every page into a JPEG. Text stops being selectable.
+export async function compressPdf(bytes, quality = 0.6, dpi = 110, onProgress) {
+  const js = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const out = await PDFDocument.create();
+  for (let i = 1; i <= js.numPages; i++) {
+    onProgress && onProgress(i, js.numPages);
+    const p = await js.getPage(i);
+    const base = p.getViewport({ scale: 1 });
+    const vp = p.getViewport({ scale: dpi / 72 });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width);
+    c.height = Math.floor(vp.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    await p.render({ canvasContext: ctx, viewport: vp }).promise;
+    const jpg = await out.embedJpg(dataUrlToBytes(c.toDataURL('image/jpeg', quality)));
+    const page = out.addPage([base.width, base.height]);
+    page.drawImage(jpg, { x: 0, y: 0, width: base.width, height: base.height });
+    c.width = c.height = 0;
+  }
+  return out.save({ useObjectStreams: true });
+}
+
+export function formatSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}

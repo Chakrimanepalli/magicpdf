@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MagicPDF</string>
+    <string name="title_activity_main">MagicPDF</string>
+    <string name="package_name">com.chakrimanepalli.magicpdf</string>
+    <string name="custom_url_scheme">com.chakrimanepalli.magicpdf</string>
+</resources>
