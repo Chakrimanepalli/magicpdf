@@ -38,6 +38,8 @@ jobs:
 
       - name: Build web app
         run: npm run build
+        env:
+          VITE_ADS_TEST: '1' # test APKs show Google's test ads, never your live ones
 
       - name: Sync Android
         run: npx cap sync android

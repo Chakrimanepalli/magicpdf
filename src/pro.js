@@ -2,7 +2,7 @@
 import { Capacitor } from '@capacitor/core';
 import { NativePurchases, PURCHASE_TYPE } from '@capgo/native-purchases';
 import { AdMob, BannerAdSize, BannerAdPosition, BannerAdPluginEvents } from '@capacitor-community/admob';
-import { PRO_PRODUCT_ID, BANNER_AD_ID, ADS_TESTING, PRO_PRICE_FALLBACK } from './monetize-config.js';
+import { PRO_PRODUCT_ID, BANNER_AD_ID, ADS_TESTING, TEST_BANNER_AD_ID, PRO_PRICE_FALLBACK } from './monetize-config.js';
 
 const native = Capacitor.isNativePlatform();
 const KEY = 'magicpdf-pro';
@@ -92,7 +92,7 @@ async function updateBanner() {
   bannerLoading = true;
   try {
     if (show && !bannerShown) {
-      await AdMob.showBanner({ adId: BANNER_AD_ID, adSize: BannerAdSize.ADAPTIVE_BANNER, position: BannerAdPosition.BOTTOM_CENTER, margin: 0, isTesting: ADS_TESTING });
+      await AdMob.showBanner({ adId: ADS_TESTING ? TEST_BANNER_AD_ID : BANNER_AD_ID, adSize: BannerAdSize.ADAPTIVE_BANNER, position: BannerAdPosition.BOTTOM_CENTER, margin: 0, isTesting: ADS_TESTING });
       bannerShown = true;
     } else if (!show && bannerShown) {
       if (pro) await AdMob.removeBanner(); else await AdMob.hideBanner();

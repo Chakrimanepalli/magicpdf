@@ -53,7 +53,7 @@ The app ships with Google's **test** ad IDs. Before publishing:
 
 1. **AdMob:** create an account at admob.google.com, add the app, and make one banner ad unit.
    - Put the app id (has a `~`) in `android/app/src/main/res/values/strings.xml` (`admob_app_id`).
-   - Put the banner unit id (has a `/`) in `src/monetize-config.js` (`BANNER_AD_ID`) and set `ADS_TESTING = false`.
+   - Put the banner unit id (has a `/`) in `src/monetize-config.js` (`BANNER_AD_ID`). Both are set. GitHub test APKs show test ads (VITE_ADS_TEST=1); a local `npm run build` shows real ads.
    - Add an `app-ads.txt` file to your developer website, as AdMob shows.
 2. **Play Console > Monetize > Products > In-app products:** create a one-time product with id `magicpdf_pro`, price ₹299, and activate it.
    (Play only shows this page after an app with the billing permission has been uploaded, for example to internal testing.)

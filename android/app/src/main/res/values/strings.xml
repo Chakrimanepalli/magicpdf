@@ -5,5 +5,5 @@
     <string name="package_name">com.chakrimanepalli.magicpdf</string>
     <string name="custom_url_scheme">com.chakrimanepalli.magicpdf</string>
     <!-- AdMob APP id (has a ~). This is Google's TEST app id; put your own from AdMob > Apps > App settings. -->
-    <string name="admob_app_id">ca-app-pub-3940256099942544~3347511713</string>
+    <string name="admob_app_id">ca-app-pub-7609124423504360~7695651321</string>
 </resources>
