@@ -8,6 +8,7 @@ import { readLines, replaceLine } from './pdfedit.js';
 import { recognizeLines } from './ocr.js';
 import { readFields, setField } from './forms.js';
 import { pdfToImages, pdfToDocx } from './convert.js';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '1.0.0';
 import { pickFiles, fileToBytes, takePhoto, pickImagesAsDataUrls, savePdf, saveFiles, listenForOpenedFiles } from './platform.js';
 
 const app = document.getElementById('app');
@@ -102,6 +103,20 @@ const ICONS = {
 };
 
 // ---------- home ----------
+function showAbout() {
+  app.innerHTML = ''; app.className = '';
+  const pre = h('pre', { class: 'licenses' }, 'Loading…');
+  app.append(
+    h('header', { class: 'top' }, h('button', { class: 'btn ghost', onclick: showHome }, '‹ Back'), h('div', { class: 'title' }, 'About'), h('span', { style: 'width:64px' })),
+    h('main', { class: 'about' },
+      h('div', { class: 'about-head' }, h('img', { src: './icon.png', alt: '' }),
+        h('div', {}, h('b', {}, 'MagicPDF'), h('small', {}, 'Version ' + APP_VERSION + '. Works offline.'))),
+      h('h2', {}, 'Open-source licences'),
+      h('p', { class: 'muted small' }, 'MagicPDF is built with these open-source parts. Their licences and notices are below.'),
+      pre));
+  fetch('./licenses.txt').then((r) => r.text()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = 'Couldn’t load the licences.'; });
+}
+
 function showHome() {
   doc = null;
   onBack = () => App.exitApp();
@@ -120,6 +135,7 @@ function showHome() {
         tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf, 'pink'),
       ),
       h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your phone.'),
+      h('p', { class: 'about-link' }, h('button', { class: 'btn ghost', onclick: showAbout }, 'About MagicPDF')),
     ),
   );
 }

@@ -1,0 +1,10 @@
+Tesseract OCR engine (inside tesseract.js-core)
+https://github.com/tesseract-ocr/tesseract
+Licence: Apache License 2.0 (full text at the end of this page)
+Copyright the Tesseract OCR authors and Google LLC.
+
+English trained data (eng.traineddata, from tesseract-ocr/tessdata_best,
+packaged as @tesseract.js-data/eng)
+https://github.com/tesseract-ocr/tessdata_best
+Licence: Apache License 2.0 (full text at the end of this page)
+Copyright Google LLC.

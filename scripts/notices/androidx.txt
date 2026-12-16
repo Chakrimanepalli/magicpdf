@@ -1,0 +1,4 @@
+AndroidX and Android support libraries (inside the Android app)
+https://developer.android.com/jetpack/androidx
+Licence: Apache License 2.0 (full text at the end of this page)
+Copyright The Android Open Source Project.

@@ -4,7 +4,7 @@
   "description": "MagicPDF: offline PDF editor and document scanner",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/copy-assets.mjs && vite build",
+    "build": "node scripts/copy-assets.mjs && node scripts/licenses.mjs && vite build",
     "preview": "vite preview",
     "android:sync": "npm run build && cap sync android",
     "deploy:web": "npm run build && wrangler deploy"

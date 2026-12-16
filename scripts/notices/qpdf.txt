@@ -1,0 +1,4 @@
+qpdf (compiled to WebAssembly in @neslinesli93/qpdf-wasm)
+https://qpdf.sourceforge.io
+Licence: Apache License 2.0 (full text at the end of this page)
+Copyright (c) 2005-2024 Jay Berkenbilt and the qpdf contributors.
