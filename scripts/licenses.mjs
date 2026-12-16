@@ -6,7 +6,9 @@ const NM = 'node_modules';
 let listed;
 try { listed = execSync('npm ls --omit=dev --all --parseable', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { listed = e.stdout || ''; }
 const deps = new Set(listed
-  .split('\n').map((l) => l.split('/node_modules/').pop()).filter((n) => n && !n.startsWith('/')));
+  .split(/\r?\n/).map((l) => l.trim().replace(/\\/g, '/')) // Windows paths use backslashes
+  .filter((l) => l.includes('/node_modules/')) // skips the app's own folder
+  .map((l) => l.split('/node_modules/').pop()));
 deps.add('@capacitor/android'); // native part of the Android app
 const MIT = (who) => `MIT License
 
