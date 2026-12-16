@@ -107,7 +107,7 @@ function showHome() {
   onBack = () => App.exitApp();
   app.innerHTML = ''; app.className = '';
   app.append(
-    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.svg', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF')))),
+    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF')))),
     h('main', { class: 'home' },
       h('section', { class: 'hero' },
         h('h1', {}, 'Edit any PDF like a document'),

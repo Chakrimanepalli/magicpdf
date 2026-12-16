@@ -9,7 +9,7 @@ function getWorker() {
       workerPath: base + 'worker.min.js',
       corePath: base,
       langPath: base,
-      gzip: true,
+      gzip: false,
       workerBlobURL: false,
       cacheMethod: 'none',
     }).catch((e) => { workerPromise = null; throw e; });
