@@ -12,11 +12,13 @@
   "author": "",
   "license": "UNLICENSED",
   "dependencies": {
+    "@capacitor-community/admob": "^9.1.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/camera": "^9.0.1",
     "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
+    "@capgo/native-purchases": "^9.0.1",
     "@neslinesli93/qpdf-wasm": "^0.3.1",
     "@tesseract.js-data/eng": "^1.0.0",
     "fflate": "^0.8.4",

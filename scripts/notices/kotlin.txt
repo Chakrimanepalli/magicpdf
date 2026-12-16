@@ -1,0 +1,5 @@
+Kotlin standard library and kotlinx.coroutines (inside the Android app)
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines
+Licence: Apache License 2.0 (full text at the end of this page)
+Copyright JetBrains s.r.o. and Kotlin Programming Language contributors.

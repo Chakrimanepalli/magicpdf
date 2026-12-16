@@ -40,3 +40,24 @@ The Play Store bundle (`.aab`) is built only when these repo secrets exist:
 
 ## Store listing files
 `store/play-icon-512.png` is the 512 px Play icon.
+
+## Ads and MagicPDF Pro
+
+Free users see one banner ad on the home screen only (never in the editor, viewer or dialogs). A one-time
+Pro purchase (₹149) removes ads and unlocks reading text from scans (OCR), saving as Word and locking PDFs
+with a password. Pro is restored from Google Play on reinstall. With no internet the app works the same;
+the ad just doesn't show. The web build has no ads and everything unlocked (add `?free` to the address to try
+the free version).
+
+The app ships with Google's **test** ad IDs. Before publishing:
+
+1. **AdMob:** create an account at admob.google.com, add the app, and make one banner ad unit.
+   - Put the app id (has a `~`) in `android/app/src/main/res/values/strings.xml` (`admob_app_id`).
+   - Put the banner unit id (has a `/`) in `src/monetize-config.js` (`BANNER_AD_ID`) and set `ADS_TESTING = false`.
+   - Add an `app-ads.txt` file to your developer website, as AdMob shows.
+2. **Play Console > Monetize > Products > In-app products:** create a one-time product with id `magicpdf_pro`, price ₹149, and activate it.
+   (Play only shows this page after an app with the billing permission has been uploaded, for example to internal testing.)
+3. **Play Console > App content:** answer "Contains ads: Yes". Update **Data safety**: the AdMob SDK collects the
+   device's advertising ID and app interactions/diagnostics, shared with Google for advertising and analytics,
+   and Google Play handles purchase history for the Pro purchase. Files are still never uploaded.
+4. After any change: `npm run build && npx cap sync android`, then build the signed .aab.

@@ -1,0 +1,6 @@
+Google Mobile Ads SDK, User Messaging Platform and Google Play Billing Library (inside the Android app)
+https://developers.google.com/admob/android
+https://developer.android.com/google/play/billing
+These libraries are provided by Google LLC under the Android Software Development Kit License Agreement
+(https://developer.android.com/studio/terms) and Google's own terms for each service.
+Copyright Google LLC.

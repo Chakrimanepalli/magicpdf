@@ -9,6 +9,7 @@ import { recognizeLines } from './ocr.js';
 import { readFields, setField } from './forms.js';
 import { pdfToImages, pdfToDocx, pdfToXlsx, pdfToPptx } from './convert.js';
 import { officeKind, officeToPdf } from './office.js';
+import { isPro, proPrice, buyPro, restorePro, onProChange, initMonetize, setBannerWanted } from './pro.js';
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || '1.0.0';
 import { pickFiles, fileToBytes, fileToDataUrl, takePhoto, pickImagesAsDataUrls, savePdf, saveFiles, listenForOpenedFiles } from './platform.js';
 
@@ -106,6 +107,34 @@ const ICONS = {
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
 
+// ---------- Pro ----------
+const PRO_PERKS = ['No ads', 'Read text from scans (OCR)', 'Save PDFs as Word files', 'Lock PDFs with a password'];
+// Resolves true once Pro is on.
+function showProSheet(feature) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); close(); } };
+    const buy = h('button', { class: 'btn primary block', onclick: async () => {
+      busy(true, 'Opening Google Play…');
+      const msg = await buyPro(); busy(false); toast(msg);
+      if (isPro()) finish(true);
+    } }, 'Buy Pro for ' + proPrice());
+    const close = modal(h('div', { class: 'pro-sheet' },
+      h('h3', {}, feature ? feature + ' is part of MagicPDF Pro' : 'MagicPDF Pro'),
+      h('ul', {}, ...PRO_PERKS.map((p) => h('li', {}, p))),
+      h('p', { class: 'muted small' }, 'One payment through Google Play. No subscription. It stays yours on a new phone with the same Google account.'),
+      buy,
+      h('div', { class: 'row end' },
+        h('button', { class: 'btn ghost', onclick: async () => { busy(true, 'Checking Google Play…'); const m = await restorePro(); busy(false); toast(m); if (isPro()) finish(true); } }, 'Restore purchase'),
+        h('button', { class: 'btn ghost', onclick: () => finish(false) }, 'Not now'))),
+    { onClose: () => finish(isPro()) });
+  });
+}
+async function requirePro(feature) {
+  if (isPro()) return true;
+  return showProSheet(feature);
+}
+
 // ---------- home ----------
 function showAbout() {
   app.innerHTML = ''; app.className = '';
@@ -115,6 +144,11 @@ function showAbout() {
     h('main', { class: 'about' },
       h('div', { class: 'about-head' }, h('img', { src: './icon.png', alt: '' }),
         h('div', {}, h('b', {}, 'MagicPDF'), h('small', {}, 'Version ' + APP_VERSION + '. Works offline.'))),
+      h('div', { class: 'about-pro' },
+        h('p', {}, isPro() ? 'MagicPDF Pro is on. Thank you!' : 'You are using the free version, with ads on the home screen.'),
+        h('div', { class: 'row' },
+          isPro() ? '' : h('button', { class: 'btn primary', onclick: () => showProSheet() }, 'Get Pro'),
+          h('button', { class: 'btn ghost', onclick: () => run('Checking Google Play…', async () => { toast(await restorePro()); showAbout(); }) }, 'Restore purchase'))),
       h('h2', {}, 'Open-source licences'),
       h('p', { class: 'muted small' }, 'MagicPDF is built with these open-source parts. Their licences and notices are below.'),
       pre));
@@ -126,7 +160,8 @@ function showHome() {
   onBack = () => App.exitApp();
   app.innerHTML = ''; app.className = '';
   app.append(
-    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF')))),
+    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF'))),
+      isPro() ? h('span', { class: 'pro-badge' }, 'PRO') : h('button', { class: 'pro-btn', onclick: () => showProSheet() }, 'Go Pro')),
     h('main', { class: 'home' },
       h('section', { class: 'hero' },
         h('h1', {}, 'Edit any PDF like a document'),
@@ -140,6 +175,9 @@ function showHome() {
         tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf, 'pink'),
         tile('convert', 'Convert files', 'PDF, Word, Excel, PowerPoint, pictures', showConvert, 'violet'),
       ),
+      isPro() ? '' : h('button', { class: 'pro-card', onclick: () => showProSheet() },
+        h('b', {}, 'MagicPDF Pro · ' + proPrice() + ' once'),
+        h('small', {}, 'No ads, read text from scans, save as Word, lock PDFs with a password')),
       h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your phone.'),
       h('p', { class: 'about-link' }, h('button', { class: 'btn ghost', onclick: showAbout }, 'About MagicPDF')),
     ),
@@ -211,6 +249,7 @@ function showConvert() {
       h('div', { class: 'tiles' }, ...CONVERSIONS.map((c) => tile(c.ic, c.title, c.sub, () => convertBatch(c))))));
 }
 async function convertBatch(c) {
+  if (c.id === 'pdf-word' && !(await requirePro('PDF to Word'))) return;
   const accept = c.from === 'pdf' ? 'application/pdf,.pdf' : c.from === 'office' ? OFFICE_ACCEPT + ',.doc,.xls,.ppt' : 'image/*';
   const files = await pickFiles({ accept, multiple: true });
   if (!files.length) return;
@@ -452,6 +491,7 @@ function sheetItem(ic, title, sub, onclick) {
   return h('button', { class: 'tile flat', onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)));
 }
 async function saveLocked() {
+  if (!(await requirePro('Locking PDFs with a password'))) return;
   const pw = await askNewPassword();
   if (!pw) return;
   await run('Locking…', async () => {
@@ -485,6 +525,7 @@ async function exportImages() {
   });
 }
 async function exportWord() {
+  if (!(await requirePro('Saving as Word'))) return;
   await run('Making Word file…', async () => {
     const file = await pdfToDocx(await buildPdf(doc), doc.name, (i, n) => busy(true, `Making Word file… ${i} of ${n}`));
     toast(await saveFiles([file], 'Save or share Word file'));
@@ -756,6 +797,7 @@ async function showPage(index) {
     return { bg: hex(bg), ink: lum(bg) - best < 40 ? '#000000' : hex(ink) };
   }
   async function runOcr() {
+    if (!(await requirePro('Reading text from scans'))) return;
     await run('Reading text…', async () => {
       const r = await renderPage(doc, page, 1300, 0);
       const found = await recognizeLines(r.canvas);
@@ -1150,6 +1192,18 @@ async function cropScreen(url) {
 }
 
 showHome();
+
+// Ads show on the home screen only, never over a dialog, the editor or the viewer.
+{
+  const want = () => !!app.querySelector('.home-top') && !document.querySelector('#modal-root .modal-wrap') && document.getElementById('busy').hidden;
+  const check = () => setBannerWanted(want());
+  const mo = new MutationObserver(check);
+  mo.observe(app, { childList: true });
+  mo.observe(document.getElementById('modal-root'), { childList: true, subtree: true });
+  mo.observe(document.getElementById('busy'), { attributes: true, attributeFilter: ['hidden'] });
+  onProChange(() => { if (app.querySelector('.home-top')) showHome(); });
+  initMonetize().then(check);
+}
 
 // A PDF tapped or shared in another app opens straight into the editor.
 listenForOpenedFiles(async (bytes, name) => {
