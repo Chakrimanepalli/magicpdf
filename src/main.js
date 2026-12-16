@@ -7,9 +7,10 @@ import { App } from '@capacitor/app';
 import { readLines, replaceLine } from './pdfedit.js';
 import { recognizeLines } from './ocr.js';
 import { readFields, setField } from './forms.js';
-import { pdfToImages, pdfToDocx } from './convert.js';
+import { pdfToImages, pdfToDocx, pdfToXlsx, pdfToPptx } from './convert.js';
+import { officeKind, officeToPdf } from './office.js';
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || '1.0.0';
-import { pickFiles, fileToBytes, takePhoto, pickImagesAsDataUrls, savePdf, saveFiles, listenForOpenedFiles } from './platform.js';
+import { pickFiles, fileToBytes, fileToDataUrl, takePhoto, pickImagesAsDataUrls, savePdf, saveFiles, listenForOpenedFiles } from './platform.js';
 
 const app = document.getElementById('app');
 let doc = null;
@@ -98,6 +99,9 @@ const ICONS = {
   undo: '<svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3"/></svg>',
   form: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h3M14 15l1.5 1.5L19 13"/></svg>',
   word: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13l1.5 5 2.5-4 2.5 4 1.5-5"/></svg>',
+  grid: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M4 15h16M10 4v16"/></svg>',
+  slides: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></svg>',
+  convert: '<svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>',
   chev: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
@@ -127,12 +131,14 @@ function showHome() {
       h('section', { class: 'hero' },
         h('h1', {}, 'Edit any PDF like a document'),
         h('p', {}, 'Change its text in the same font, sign, scan and merge. All on your phone.'),
-        h('button', { class: 'hero-btn', onclick: openPdf }, icon('edit'), 'Open a PDF to edit')),
+        h('button', { class: 'hero-btn', onclick: openPdf }, icon('edit'), 'Open a PDF to edit'),
+        h('button', { class: 'hero-sub', onclick: openAnyFile }, 'Or view a Word, Excel, PowerPoint or picture file')),
       h('h2', { class: 'sec' }, 'More tools'),
       h('div', { class: 'tiles' },
         tile('scan', 'Scan document', 'Camera to a clean PDF', () => showScanner(false), 'teal'),
         tile('merge', 'Merge PDFs', 'Join files into one', mergePdfs, 'amber'),
         tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf, 'pink'),
+        tile('convert', 'Convert files', 'PDF, Word, Excel, PowerPoint, pictures', showConvert, 'violet'),
       ),
       h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your phone.'),
       h('p', { class: 'about-link' }, h('button', { class: 'btn ghost', onclick: showAbout }, 'About MagicPDF')),
@@ -143,14 +149,124 @@ function tile(ic, title, sub, onclick, tone = '') {
   return h('button', { class: 'tile ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), icon('chev'));
 }
 
+const OFFICE_ACCEPT = '.docx,.xlsx,.pptx,.ppsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const ANY_ACCEPT = 'application/pdf,.pdf,' + OFFICE_ACCEPT + ',image/*,.doc,.xls,.ppt';
 async function openPdf() {
   const [file] = await pickFiles({ accept: 'application/pdf,.pdf' });
   if (!file) return;
   await openBytes(await fileToBytes(file), file.name);
 }
+async function openAnyFile() {
+  const [file] = await pickFiles({ accept: ANY_ACCEPT });
+  if (!file) return;
+  await openBytes(await fileToBytes(file), file.name);
+}
+const baseName = (name) => name.replace(/\.[a-z0-9]{2,5}$/i, '');
+// What a file really is, from its first bytes, not its name (files opened from other apps all arrive as .pdf).
+function fileKind(bytes, name = '') {
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'pdf';
+  if ((bytes[0] === 0xff && bytes[1] === 0xd8) || (bytes[0] === 0x89 && bytes[1] === 0x50) || (bytes[0] === 0x47 && bytes[1] === 0x49) || (bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) || (bytes[0] === 0x42 && bytes[1] === 0x4d)) return 'image';
+  if (bytes[0] === 0xd0 && bytes[1] === 0xcf) return 'old';
+  const k = officeKind(bytes, name);
+  if (k) return k;
+  // Some PDFs carry junk before the header.
+  if (new TextDecoder('latin1').decode(bytes.subarray(0, 1024)).includes('%PDF-')) return 'pdf';
+  return null;
+}
+const OLD_FORMAT = 'Old .doc, .xls and .ppt files can’t be opened. Save it as .docx, .xlsx or .pptx first.';
+async function officeBytesToPdf(kind, bytes, label) {
+  return officeToPdf(kind, bytes, (i, n) => busy(true, `${label} ${i} of ${n}`));
+}
 async function openBytes(bytes, name) {
-  const d = newDoc(name.replace(/\.pdf$/i, ''));
-  if (await addPdf(d, bytes, name)) { doc = d; showEditor(); }
+  const kind = fileKind(bytes, name);
+  const d = newDoc(baseName(name));
+  if (kind === 'pdf') { if (await addPdf(d, bytes, name)) { doc = d; showEditor(); } return; }
+  if (kind === 'old') { toast(OLD_FORMAT); return; }
+  if (!kind) { toast('MagicPDF can’t open this kind of file.'); return; }
+  await run('Opening…', async () => {
+    if (kind === 'image') await addImageSource(d, await fileToDataUrl(new Blob([bytes])));
+    else await addPdfSource(d, await officeBytesToPdf(kind, bytes, 'Reading…'));
+    doc = d;
+    showEditor();
+    if (kind !== 'image') toast('Shown as a PDF. Tap Save to keep it as a PDF.');
+  });
+}
+
+// ---------- convert (one file or many at once) ----------
+const CONVERSIONS = [
+  { id: 'pdf-word', ic: 'word', title: 'PDF to Word', sub: 'Text and paragraphs (.docx)', from: 'pdf' },
+  { id: 'pdf-excel', ic: 'grid', title: 'PDF to Excel', sub: 'Tables and numbers (.xlsx)', from: 'pdf' },
+  { id: 'pdf-ppt', ic: 'slides', title: 'PDF to PowerPoint', sub: 'One slide per page (.pptx)', from: 'pdf' },
+  { id: 'pdf-img', ic: 'image', title: 'PDF to pictures', sub: 'One JPG per page', from: 'pdf' },
+  { id: 'office-pdf', ic: 'open', title: 'Word, Excel or PowerPoint to PDF', sub: '.docx, .xlsx and .pptx files', from: 'office' },
+  { id: 'img-pdf', ic: 'image', title: 'Pictures to PDF', sub: 'Each picture becomes a PDF, or all in one', from: 'image' },
+];
+function showConvert() {
+  onBack = showHome;
+  app.innerHTML = ''; app.className = '';
+  app.append(
+    h('header', { class: 'top' }, h('button', { class: 'btn ghost', onclick: showHome }, '‹ Back'), h('div', { class: 'title' }, 'Convert'), h('span', { style: 'width:64px' })),
+    h('main', { class: 'home' },
+      h('p', { class: 'muted small' }, 'Pick one file or many. Everything is converted on your phone.'),
+      h('div', { class: 'tiles' }, ...CONVERSIONS.map((c) => tile(c.ic, c.title, c.sub, () => convertBatch(c))))));
+}
+async function convertBatch(c) {
+  const accept = c.from === 'pdf' ? 'application/pdf,.pdf' : c.from === 'office' ? OFFICE_ACCEPT + ',.doc,.xls,.ppt' : 'image/*';
+  const files = await pickFiles({ accept, multiple: true });
+  if (!files.length) return;
+  let together = false;
+  if (c.id === 'img-pdf' && files.length > 1) {
+    const all = 'One PDF with all ' + files.length + ' pictures';
+    const pick = await pickOption('Make one PDF or one for each picture?', [all, 'One PDF for each picture']);
+    if (!pick) return;
+    together = pick === all;
+  }
+  const out = [], skipped = [];
+  await run('Converting…', async () => {
+    const n = files.length;
+    const step = (i, what) => busy(true, n > 1 ? `File ${i} of ${n}: ${what}` : what);
+    if (together) {
+      const d = newDoc('pictures');
+      for (let i = 0; i < n; i++) { step(i + 1, 'adding'); await addImageSource(d, await fileToDataUrl(files[i])); }
+      out.push({ bytes: await buildPdf(d), name: 'pictures.pdf', mime: 'application/pdf' });
+    } else for (let i = 0; i < n; i++) {
+      const f = files[i], name = baseName(f.name);
+      step(i + 1, 'reading');
+      const bytes = await fileToBytes(f);
+      const kind = fileKind(bytes, f.name);
+      const prog = (what) => (p, t) => step(i + 1, `${what} ${p} of ${t}`);
+      if (c.from === 'pdf') {
+        if (kind !== 'pdf') { skipped.push(f.name); continue; }
+        const d = newDoc(name);
+        busy(false);
+        if (!(await addPdf(d, bytes, f.name))) { skipped.push(f.name); continue; }
+        busy(true);
+        const pdf = await buildPdf(d);
+        if (c.id === 'pdf-word') out.push(await pdfToDocx(pdf, name, prog('page')));
+        else if (c.id === 'pdf-excel') out.push(await pdfToXlsx(pdf, name, prog('page')));
+        else if (c.id === 'pdf-ppt') out.push(await pdfToPptx(pdf, name, prog('slide')));
+        else out.push(...(await pdfToImages(pdf, name, prog('page'))));
+      } else if (c.from === 'office') {
+        if (!['docx', 'xlsx', 'pptx'].includes(kind)) { skipped.push(f.name); continue; }
+        out.push({ bytes: await officeBytesToPdf(kind, bytes, n > 1 ? `File ${i + 1} of ${n}: part` : 'Converting part'), name: name + '.pdf', mime: 'application/pdf' });
+      } else {
+        if (kind !== 'image') { skipped.push(f.name); continue; }
+        const d = newDoc(name);
+        await addImageSource(d, await fileToDataUrl(f));
+        out.push({ bytes: await buildPdf(d), name: name + '.pdf', mime: 'application/pdf' });
+      }
+    }
+    if (out.length) {
+      const seen = new Map(); // two inputs with the same name must not overwrite each other
+      for (const f of out) {
+        const k = f.name.toLowerCase(), c = seen.get(k) || 0;
+        seen.set(k, c + 1);
+        if (c) f.name = f.name.replace(/(\.[a-z0-9]+)$/i, ` (${c + 1})$1`);
+      }
+      const msg = await saveFiles(out, out.length > 1 ? 'Save or share ' + out.length + ' files' : 'Save or share');
+      toast(skipped.length ? `${msg}. Skipped ${skipped.length}: ${skipped.join(', ')}` : msg);
+    } else if (skipped.length) toast(skipped.some((s) => /\.(doc|xls|ppt)$/i.test(s)) ? OLD_FORMAT : 'Those files can’t be converted this way.');
+  });
 }
 
 // Adds a PDF, asking for its password when it's locked. Returns false if the user gives up.
@@ -328,6 +444,8 @@ function saveSheet() {
     sheetItem('lock', 'Save with a password', 'Needs the password to open', () => { close(); saveLocked(); }),
     sheetItem('image', 'Pages as pictures', 'One JPG for each page', () => { close(); exportImages(); }),
     sheetItem('word', 'Word document', 'Text and paragraphs; layout is simplified', () => { close(); exportWord(); }),
+    sheetItem('grid', 'Excel workbook', 'Tables and numbers, one sheet per page', () => { close(); exportOffice(pdfToXlsx, 'Excel'); }),
+    sheetItem('slides', 'PowerPoint', 'Each page as a slide', () => { close(); exportOffice(pdfToPptx, 'PowerPoint'); }),
   ));
 }
 function sheetItem(ic, title, sub, onclick) {
@@ -370,6 +488,13 @@ async function exportWord() {
   await run('Making Word file…', async () => {
     const file = await pdfToDocx(await buildPdf(doc), doc.name, (i, n) => busy(true, `Making Word file… ${i} of ${n}`));
     toast(await saveFiles([file], 'Save or share Word file'));
+  });
+}
+
+async function exportOffice(fn, label) {
+  await run(`Making ${label} file…`, async () => {
+    const file = await fn(await buildPdf(doc), doc.name, (i, n) => busy(true, `Making ${label} file… ${i} of ${n}`));
+    toast(await saveFiles([file], `Save or share ${label} file`));
   });
 }
 

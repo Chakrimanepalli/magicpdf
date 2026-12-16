@@ -45,7 +45,13 @@ export async function replaceSourceBytes(doc, srcIdx, bytes) {
 
 // An image page (from the scanner or the gallery). Width in points defaults to A4 width.
 export async function addImageSource(doc, dataUrl) {
-  const img = await loadImage(dataUrl);
+  let img = await loadImage(dataUrl);
+  if (!/^data:image\/(png|jpe?g)/.test(dataUrl)) { // gif, webp, bmp…: PDFs take JPG or PNG
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0);
+    dataUrl = c.toDataURL('image/jpeg', 0.92);
+    img = await loadImage(dataUrl);
+  }
   const w = 595.28;
   const h = (img.naturalHeight / img.naturalWidth) * w;
   const srcIdx = doc.sources.length;

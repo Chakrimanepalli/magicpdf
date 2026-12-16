@@ -12,8 +12,12 @@ Offline PDF editor and document scanner. Everything runs on the phone: no server
 - Offline OCR for scanned pages (English, tesseract.js, `src/ocr.js`); the saved PDF gets a hidden text layer so it can be searched and copied
 - Fill and tick form fields (`src/forms.js`); fields stay fillable in the saved PDF
 - Open locked PDFs and save with a password (AES-256 via qpdf compiled to WebAssembly, `src/qpdf.js`)
-- Export as JPG pictures or a Word file (text and paragraphs only, `src/convert.js`)
-- Android: open PDFs from other apps with "Open with" or Share
+- Convert, one file or many at once, all offline:
+  - PDF to Word (text and paragraphs), Excel (tables, columns guessed from the layout), PowerPoint (each page as a slide picture) and JPG pictures (`src/convert.js`)
+  - Word, Excel and PowerPoint (.docx, .xlsx, .pptx) to PDF with a simplified layout (`src/office.js`); old .doc, .xls and .ppt are not supported
+  - Pictures to PDF, one PDF per picture or all in one
+- View Word, Excel, PowerPoint and picture files: they open in the viewer as a PDF
+- Android: open PDFs and Office files from other apps with "Open with" or Share
 
 ## Stack
 Vite + plain JS, pdf.js (rendering), pdf-lib (writing), Capacitor 9 for Android.

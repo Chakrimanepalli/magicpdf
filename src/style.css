@@ -49,6 +49,8 @@ button[disabled] { opacity: .35; pointer-events: none; }
 .tile.teal .chipic { background: #e6fffa; } .tile.teal .chipic svg { stroke: #0d9488; }
 .tile.amber .chipic { background: #fff7e6; } .tile.amber .chipic svg { stroke: #d97706; }
 .tile.pink .chipic { background: #fdf0f7; } .tile.pink .chipic svg { stroke: #db2777; }
+.tile.violet .chipic { background: #f1edfd; } .tile.violet .chipic svg { stroke: #7c3aed; }
+.hero-sub { display: block; margin-top: 12px; color: #fff; opacity: .9; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; position: relative; z-index: 1; background: none; }
 .ic { display: inline-grid; place-items: center; }
 .ic svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .privacy { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 24px; }
