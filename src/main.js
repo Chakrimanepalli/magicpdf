@@ -1,10 +1,10 @@
 import './style.css';
 import {
-  newDoc, addPdfSource, addImageSource, renderPage, buildPdf, compressPdf, formatSize, loadImage, replaceSourceBytes,
+  newDoc, addPdfSource, addImageSource, renderPage, buildPdf, compressPdf, formatSize, loadImage, replaceSourceBytes, drawPdfBytesPage,
 } from './pdfcore.js';
 import { detectCorners, warp, applyFilter, rotateCanvas } from './scanner.js';
 import { App } from '@capacitor/app';
-import { readLines, replaceLine } from './pdfedit.js';
+import { readLines, replaceLine, readImages, placeImage } from './pdfedit.js';
 import { recognizeLines } from './ocr.js';
 import { readFields, setField } from './forms.js';
 import { pdfToImages, pdfToDocx, pdfToXlsx, pdfToPptx } from './convert.js';
@@ -48,8 +48,22 @@ async function run(text, fn) {
 function errorText(e) {
   const m = String(e && e.message || e);
   if (/Invalid PDF|No PDF header/i.test(m)) return 'That file doesn’t look like a PDF.';
+  if (/out of memory|allocation failed|Invalid array length|Maximum call stack/i.test(m)) return 'This phone ran low on memory for that. Try fewer pages at a time, or close other apps.';
   return 'Something went wrong: ' + m.slice(0, 120);
 }
+// Anything that slips through: never leave the "Working…" screen stuck, and say what happened.
+let lastCrash = 0;
+function onCrash(e) {
+  const err = e?.reason || e?.error || e;
+  const m = String(err?.message || err || '');
+  if (!m || /ResizeObserver|Script error|AbortError|cancelled|Worker was destroyed|Transport destroyed/i.test(m)) return;
+  console.error(err);
+  busy(false);
+  if (Date.now() - lastCrash > 4000) { lastCrash = Date.now(); toast(errorText(err)); }
+}
+window.addEventListener('error', onCrash);
+window.addEventListener('unhandledrejection', onCrash);
+
 function modal(content, { onClose } = {}) {
   const root = document.getElementById('modal-root');
   const box = h('div', { class: 'modal' }, content);
@@ -457,17 +471,55 @@ function showEditor() {
       return box;
     });
     refresh();
-    for (let i = 0; i < doc.pages.length; i++) {
-      if (token !== drawToken) return;
-      try {
-        const { canvas } = await renderPage(doc, doc.pages[i], 150);
-        if (token !== drawToken) return;
-        cells[i].querySelector('.ph').replaceWith(canvas);
-      } catch (e) { console.error(e); }
-    }
+    // Thumbnails are drawn only as they scroll into view, one at a time, and kept as small
+    // pictures; a 300-page PDF no longer means 300 full canvases in a cheap phone's memory.
+    const queue = [];
+    let drawing = false;
+    const pump = async () => {
+      if (drawing) return;
+      drawing = true;
+      while (queue.length && token === drawToken) {
+        const i = queue.shift();
+        const ph = cells[i].querySelector('.ph');
+        if (!ph) continue;
+        try {
+          const url = await thumbUrl(doc, doc.pages[i]);
+          if (token !== drawToken) break;
+          ph.replaceWith(h('img', { src: url, alt: 'Page ' + (i + 1) }));
+        } catch (e) { console.error(e); ph.classList.add('failed'); }
+      }
+      drawing = false;
+    };
+    const io = new IntersectionObserver((entries) => {
+      if (token !== drawToken) { io.disconnect(); return; }
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        io.unobserve(en.target);
+        queue.push(cells.indexOf(en.target));
+      }
+      queue.sort((a, b) => a - b);
+      pump();
+    }, { rootMargin: '600px 0px' });
+    cells.forEach((c) => io.observe(c));
   }
   function toggle(id) { if (selected.has(id)) selected.delete(id); else selected.add(id); refresh(); }
   drawGrid();
+}
+
+// Small page pictures for the page grid, cached until that page's PDF or rotation changes.
+const thumbCache = new WeakMap();
+async function thumbUrl(d, p) {
+  const src = d.sources[p.src];
+  const key = src.bytes || src;
+  let m = thumbCache.get(key);
+  if (!m) thumbCache.set(key, (m = new Map()));
+  const k = p.index + ':' + p.rotate;
+  if (!m.has(k)) {
+    const { canvas } = await renderPage(d, p, 150);
+    m.set(k, canvas.toDataURL('image/jpeg', 0.8));
+    canvas.width = canvas.height = 0;
+  }
+  return m.get(k);
 }
 
 async function renameDoc() {
@@ -573,6 +625,7 @@ function prettyFont(n) {
 const COLORS = ['#111827', '#2563eb', '#dc2626', '#16a34a'];
 let tool = 'edit', color = COLORS[0], penWidth = 2, textSize = 14;
 let savedSignature = null;
+let keepPageImg = null; // after moving a page's own picture, keep it selected on the redrawn page
 let zoom = 1;
 
 async function showPage(index) {
@@ -596,7 +649,16 @@ async function showPage(index) {
   );
 
   const width = Math.round(Math.min(app.clientWidth - 16, 900) * zoom);
-  const r = await renderPage(doc, page, width);
+  let r;
+  try {
+    r = await renderPage(doc, page, width);
+  } catch (e) {
+    // Usually memory on a big page at high zoom: try once more smaller before giving up.
+    console.error(e);
+    if (zoom > 1) { zoom = 1; toast('That zoom was too much for this phone, so I zoomed back out.'); return showPage(index); }
+    stage.append(h('div', { class: 'empty' }, h('p', {}, 'This page couldn’t be shown.'), h('p', { class: 'muted small' }, errorText(e))));
+    return;
+  }
   const { canvas, viewport } = r;
   canvas.style.width = width + 'px';
   const overlay = document.createElement('canvas');
@@ -611,6 +673,7 @@ async function showPage(index) {
   let editing = null; // line open in the inline editor
   let fields = null; // the page's form boxes, loaded when "Fill form" is first used
   let sel = null; // selected item in Move mode
+  let pageImgs = null; // the page's own pictures, loaded when Move is first used
 
   const toView = (x, y) => viewport.convertToViewportPoint(x, y);
   const toPdf = (x, y) => viewport.convertToPdfPoint(x, y);
@@ -624,7 +687,7 @@ async function showPage(index) {
     if (a.type === 'ink' || a.type === 'highlight') {
       const pad = (a.width * pdfScale) / 2 + 6;
       a.points.forEach(([x, y]) => { const [vx, vy] = toView(x, y); pts.push([vx - pad, vy - pad], [vx + pad, vy + pad]); });
-    } else if (a.type === 'rect') {
+    } else if (a.type === 'rect' || a.type === 'pageimg') {
       pts = [toView(a.x, a.y), toView(a.x + a.w, a.y + a.h)];
     } else {
       let w, top, bottom;
@@ -673,8 +736,18 @@ async function showPage(index) {
     }
     if (tool === 'move' && sel) {
       const [x1, y1, x2, y2] = viewBox(sel);
+      if (sel.type === 'pageimg' && sel.snap && sel.changed) {
+        // While it's being moved, the old spot is covered and the picture is shown in its new box.
+        const [o1, p1, o2, p2] = rectBox([sel.orig.x, sel.orig.y, sel.orig.x + sel.orig.w, sel.orig.y + sel.orig.h]);
+        octx.fillStyle = 'rgba(255,255,255,.85)'; octx.fillRect(o1, p1, o2 - o1, p2 - p1);
+        octx.globalAlpha = 0.9; octx.drawImage(sel.snap, x1, y1, x2 - x1, y2 - y1); octx.globalAlpha = 1;
+      }
       octx.save(); octx.strokeStyle = '#4f46e5'; octx.lineWidth = 3; octx.setLineDash([8, 6]);
       octx.strokeRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8); octx.restore();
+      if (sel.type === 'image' || sel.type === 'pageimg') { // corner handle to resize
+        octx.save(); octx.fillStyle = '#4f46e5'; octx.strokeStyle = '#fff'; octx.lineWidth = 3;
+        octx.beginPath(); octx.arc(x2 + 4, y2 + 4, 13, 0, Math.PI * 2); octx.fill(); octx.stroke(); octx.restore();
+      }
     }
   }
   function drawAnnotOnCanvas(a) {
@@ -739,12 +812,38 @@ async function showPage(index) {
     input.focus(); input.select();
     let closed = false;
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !multi) close(true); if (e.key === 'Escape') close(false); });
+    // Live preview for paragraphs: the page is redrawn as you type, with the text below
+    // moving down (or up) to make room, so you see the reflow before pressing Done.
+    let saved = null, timer = 0, runId = 0, previewing = Promise.resolve();
+    const grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 4 + 'px'; };
+    if (multi && !ln.ocr && doc.sources[page.src].kind === 'pdf') {
+      grow();
+      input.addEventListener('input', () => {
+        grow();
+        clearTimeout(timer);
+        timer = setTimeout(() => { previewing = preview(++runId); }, 450);
+      });
+    }
+    async function preview(id) {
+      try {
+        const r = await replaceLine(doc.sources[page.src].bytes, page.index, ln.id, input.value, true);
+        if (id !== runId || closed || !r.bytes) return;
+        if (!saved) { saved = document.createElement('canvas'); saved.width = canvas.width; saved.height = canvas.height; saved.getContext('2d').drawImage(canvas, 0, 0); }
+        await drawPdfBytesPage(r.bytes, page.index, canvas, page.rotate);
+      } catch (e) { console.warn('preview', e); }
+    }
     async function close(save) {
       if (closed) return; closed = true;
+      clearTimeout(timer); runId++;
+      await previewing;
       const text = input.value;
       input.remove(); editing = null;
       if (save && text !== ln.text) await commitLine(ln, text);
-      else { renderTools(); redraw(); }
+      else {
+        if (saved) canvas.getContext('2d').drawImage(saved, 0, 0);
+        renderTools(); redraw();
+      }
+      if (saved) saved.width = saved.height = 0;
     }
   }
 
@@ -826,7 +925,10 @@ async function showPage(index) {
     doc.textHistory = doc.textHistory || [];
     doc.textHistory.push({ pageId: page.id, src: page.src, bytes: before, annLen: page.annots.length });
     await replaceSourceBytes(doc, page.src, r.bytes);
-    toast(r.similar ? 'Changed, with the closest matching font for the new letters' : r.grew ? 'Changed. The paragraph got longer, so check it doesn’t run into the text below.' : 'Text changed');
+    toast(r.offPage ? 'Changed. Some text near the bottom was pushed off the page, so check the end of it.'
+      : r.similar ? 'Changed, with the closest matching font for the new letters'
+      : r.moved ? 'Text changed, and the text below moved to make room'
+      : r.grew ? 'Changed. The paragraph got longer, so check it doesn’t run into the text below.' : 'Text changed');
     showPage(index);
   }
 
@@ -855,7 +957,7 @@ async function showPage(index) {
     else { a.x += dx; a.y += dy; }
   }
 
-  let live = null, start = null, dragFrom = null;
+  let live = null, start = null, dragFrom = null, resizing = null;
   overlay.addEventListener('pointerdown', async (e) => {
     const [px, py] = evPoint(e);
     if (tool === 'pen' || tool === 'highlight') {
@@ -869,10 +971,23 @@ async function showPage(index) {
       start = [px, py];
       live = null;
     } else if (tool === 'move') {
+      if (sel && (sel.type === 'image' || sel.type === 'pageimg')) {
+        const [, , x2, y2] = viewBox(sel);
+        if (Math.hypot(px - x2 - 4, py - y2 - 4) < 34) { // grabbed the resize handle
+          overlay.setPointerCapture(e.pointerId);
+          const [a1, b1, a2, b2] = viewBox(sel);
+          resizing = { cx: (a1 + a2) / 2, cy: (b1 + b2) / 2, d: Math.max(8, Math.hypot(px - (a1 + a2) / 2, py - (b1 + b2) / 2)) };
+          return;
+        }
+      }
       sel = null;
       for (let i = page.annots.length - 1; i >= 0; i--) {
         const a = page.annots[i];
         if (!a.hidden && !(a.group && a.type === 'rect') && inBox([px, py], viewBox(a))) { sel = a; break; }
+      }
+      if (!sel && pageImgs) {
+        const hit = [...pageImgs].reverse().find((im) => inBox([px, py], rectBox([im.x, im.y, im.x + im.w, im.y + im.h]), 4));
+        if (hit) sel = pickPageImg(hit);
       }
       if (sel) { overlay.setPointerCapture(e.pointerId); dragFrom = toPdf(px, py); }
       renderTools(); redraw();
@@ -913,8 +1028,14 @@ async function showPage(index) {
       const [x1, y1] = toPdf(start[0], start[1]), [x2, y2] = toPdf(px, py);
       live = { type: 'rect', color: '#ffffff', x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
       redraw({ ...live, color: '#e5e7eb' });
+    } else if (tool === 'move' && sel && resizing) {
+      const d = Math.max(8, Math.hypot(px - resizing.cx, py - resizing.cy));
+      resize(sel, d / resizing.d);
+      resizing.d = d;
+      redraw();
     } else if (tool === 'move' && sel && dragFrom) {
       const p = toPdf(px, py);
+      if (sel.type === 'pageimg') sel.changed = true;
       moveBy(sel, p[0] - dragFrom[0], p[1] - dragFrom[1]);
       if (sel.group) page.annots.forEach((a) => { if (a !== sel && a.group === sel.group && a.type !== 'rect') moveBy(a, p[0] - dragFrom[0], p[1] - dragFrom[1]); });
       dragFrom = p;
@@ -923,9 +1044,33 @@ async function showPage(index) {
   });
   const finish = () => {
     if (live && (live.type !== 'rect' || (live.w > 2 && live.h > 2))) page.annots.push(live);
-    live = null; start = null; dragFrom = null;
+    live = null; start = null; dragFrom = null; resizing = null;
+    if (sel && sel.type === 'pageimg' && sel.changed) { commitPageImg(sel); return; }
     redraw();
   };
+  // The page's own pictures: moving or resizing one changes where the PDF draws it (the picture data stays as it is).
+  function pickPageImg(im) {
+    const [x1, y1, x2, y2] = rectBox([im.x, im.y, im.x + im.w, im.y + im.h]);
+    const snap = document.createElement('canvas');
+    snap.width = Math.max(1, Math.round(x2 - x1)); snap.height = Math.max(1, Math.round(y2 - y1));
+    snap.getContext('2d').drawImage(canvas, x1, y1, x2 - x1, y2 - y1, 0, 0, snap.width, snap.height);
+    return { type: 'pageimg', id: im.id, x: im.x, y: im.y, w: im.w, h: im.h, orig: im, snap, changed: false };
+  }
+  let committing = false;
+  async function commitPageImg(it) {
+    if (committing) return; committing = true;
+    const ok = await run('Moving the picture…', async () => {
+      const src = doc.sources[page.src];
+      const before = src.bytes;
+      const bytes = await placeImage(before, page.index, it.id, { x: it.x, y: it.y, w: it.w, h: it.h });
+      doc.textHistory = doc.textHistory || [];
+      doc.textHistory.push({ pageId: page.id, src: page.src, bytes: before, annLen: page.annots.length });
+      await replaceSourceBytes(doc, page.src, bytes);
+      return true;
+    });
+    committing = false;
+    if (ok) { keepPageImg = { pageId: page.id, id: it.id }; showPage(index); } else { sel = null; renderTools(); redraw(); }
+  }
   overlay.addEventListener('pointerup', finish);
   overlay.addEventListener('pointercancel', finish);
 
@@ -946,6 +1091,15 @@ async function showPage(index) {
 
   async function setTool(id) {
     tool = id; sel = null;
+    if (id === 'move' && !pageImgs) {
+      const src = doc.sources[page.src];
+      pageImgs = src.kind === 'pdf' ? await readImages(src.bytes, page.index).catch(() => []) : [];
+      if (keepPageImg && keepPageImg.pageId === page.id) {
+        const im = pageImgs.find((p) => p.id === keepPageImg.id);
+        if (im) sel = pickPageImg(im);
+      }
+      keepPageImg = null;
+    }
     if (id === 'form' && !fields) {
       const src = doc.sources[page.src];
       fields = src.kind === 'pdf' ? await readFields(src.bytes, page.index) : [];
@@ -993,8 +1147,13 @@ async function showPage(index) {
     } else if (tool === 'highlight') {
       note('Drag over text to highlight it');
     } else if (tool === 'move') {
-      if (!sel) note('Tap something you added to move or change it');
-      else {
+      if (!sel) note(pageImgs && pageImgs.length ? 'Tap a picture or anything you added to move it. Drag the round handle to resize.' : 'Tap something you added to move or change it');
+      else if (sel.type === 'pageimg') {
+        optsEl.append(
+          h('button', { class: 'chip', onclick: () => { resize(sel, 0.8); commitPageImg(sel); } }, 'Smaller'),
+          h('button', { class: 'chip', onclick: () => { resize(sel, 1.25); commitPageImg(sel); } }, 'Bigger'));
+        note('Drag to move');
+      } else {
         const S = (label, fn, cls = '') => h('button', { class: 'chip ' + cls, onclick: () => { fn(); renderTools(); redraw(); } }, label);
         if (sel.type === 'image') optsEl.append(S('Smaller', () => resize(sel, 0.8)), S('Bigger', () => resize(sel, 1.25)));
         if (sel.type === 'text') optsEl.append(S('A−', () => { sel.size = Math.max(4, sel.size - 2); }), S('A+', () => { sel.size += 2; }),
@@ -1006,8 +1165,13 @@ async function showPage(index) {
       }
     }
   }
-  function resize(a, k) { a.w *= k; a.h *= k; }
-  if (tool === 'edit' || tool === 'form') await setTool(tool); else { renderTools(); redraw(); }
+  function resize(a, k) {
+    if (a.type === 'pageimg') { // around its centre
+      a.x += (a.w * (1 - k)) / 2; a.y += (a.h * (1 - k)) / 2; a.changed = true;
+    }
+    a.w *= k; a.h *= k;
+  }
+  if (tool === 'edit' || tool === 'form' || tool === 'move') await setTool(tool); else { renderTools(); redraw(); }
 }
 
 function drawSignature() {
@@ -1100,7 +1264,16 @@ function showScanner(appendToDoc = scanIntoDoc, fresh = true) {
 
 // Lets the user adjust the 4 corners, pick a filter, then returns a JPEG data URL.
 async function cropScreen(url) {
-  const img = await loadImage(url);
+  let img = await loadImage(url);
+  // Very large photos (40+ megapixel) can run a cheap phone out of memory; 3000 px is plenty for a page.
+  const big = Math.max(img.naturalWidth, img.naturalHeight);
+  if (big > 3000) {
+    const k = 3000 / big, c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    img = await loadImage(c.toDataURL('image/jpeg', 0.92));
+    c.width = c.height = 0;
+  }
   let corners = await run('Finding page edges…', async () => detectCorners(img));
   if (!corners) corners = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
   return new Promise((resolve) => {
@@ -1182,7 +1355,7 @@ async function cropScreen(url) {
             resolve(url2);
           } }, 'Keep'));
         const F = (id, label) => h('button', { class: 'chip' + (filter === id ? ' on' : ''), onclick: async () => { filter = id; await run('Applying…', async () => render()); } }, label);
-        footer.append(F('enhance', 'Auto'), F('color', 'Original'), F('gray', 'Grey'), F('bw', 'B&W'),
+        footer.append(F('enhance', 'Clean'), F('bw', 'B&W'), F('gray', 'Grey'), F('color', 'Original'),
           h('button', { class: 'chip', onclick: () => { rot = (rot + 90) % 360; render(); } }, '⟳ Rotate'));
         showFiltered();
       }

@@ -265,6 +265,13 @@ function analyse(pdf, pageIndex) {
   let tm = [1, 0, 0, 1, 0, 0], tlm = tm;
   let st = { font: null, fontName: '', size: 12, tc: 0, tw: 0, th: 1, tl: 0, rise: 0 };
   const shows = [];
+  const images = [];
+  const xobjDict = res?.lookup(PDFName.of('XObject'));
+  const isImage = (name) => {
+    const x = xobjDict instanceof PDFDict ? xobjDict.lookup(PDFName.of(name)) : null;
+    const dict = x?.dict || (x instanceof PDFDict ? x : null);
+    return !!dict && dict.get(PDFName.of('Subtype'))?.toString() === '/Image';
+  };
   const newLine = (tx, ty) => { tlm = mul([1, 0, 0, 1, tx, ty], tlm); tm = tlm; };
   const showStr = (op, strTok) => {
     const f = st.font;
@@ -289,6 +296,7 @@ function analyse(pdf, pageIndex) {
       case 'Q': { const s = stack.pop(); if (s) { ctm = s.ctm; st = s.st; } break; }
       case 'cm': ctm = mul(args.map((x) => x.v), ctm); break;
       case 'BT': tm = tlm = [1, 0, 0, 1, 0, 0]; break;
+      case 'Do': if (args[0]?.t === 'name' && isImage(a(0))) images.push({ k, ctm, s: ops[k].s, e: ops[k].e }); break;
       case 'Tf': st.fontName = a(0); st.size = a(1); st.font = getFont(a(0)); break;
       case 'Tc': st.tc = a(0); break;
       case 'Tw': st.tw = a(0); break;
@@ -324,7 +332,7 @@ function analyse(pdf, pageIndex) {
       default: break;
     }
   }
-  return { page, bytes, ops, shows, fonts };
+  return { page, bytes, ops, shows, fonts, images };
 }
 
 // Joins commands that continue each other on one line, so the user edits whole lines.
@@ -447,7 +455,8 @@ const stdSafe = (t) => t.replace(/[^\x20-\x7E\xA0-\xFF€‘-”–—•]/g, '?
 // font is used for the block (still real text in the page).
 export async function replaceLine(bytes, pageIndex, blockId, newText, allowSimilar = false) {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-  const { page, bytes: content, blocks } = pageBlocks(pdf, pageIndex);
+  const a = pageBlocks(pdf, pageIndex);
+  const { page, bytes: content, blocks } = a;
   const block = blocks[blockId];
   if (!block) throw new Error('That text could not be found.');
   const first = block.lines[0].parts[0];
@@ -533,6 +542,53 @@ export async function replaceLine(bytes, pageIndex, blockId, newText, allowSimil
     const at = opEnd(end);
     edits.push({ s: at, e: at, text: extra });
   }
+  // Reflow: when the paragraph gains or loses lines, the text below it (in the same column) moves
+  // down or up by the same amount, so nothing overlaps. Each moved command gets an exact position.
+  const delta = out.length - block.lines.length;
+  let moved = 0, offPage = false;
+  if (delta !== 0) {
+    const upright = Math.abs(first.m[1]) < 1e-6 && Math.abs(first.m[2]) < 1e-6 && first.m[3] > 0;
+    const inBlock = new Set(block.lines.flatMap((l) => l.parts));
+    if (upright) {
+      const [vx0, vy0] = apply(first.m, 0, 0), [vx1, vy1] = apply(first.m, 0, -lead * delta);
+      const vx = vx1 - vx0, vy = vy1 - vy0;
+      let bx0 = Infinity, bx1 = -Infinity, bottom = Infinity;
+      for (const ln of block.lines) {
+        const p = ln.parts[0];
+        const [x, y] = apply(p.m, 0, 0);
+        bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, apply(p.m, lineWidth(ln), 0)[0]); bottom = Math.min(bottom, y);
+      }
+      const pageSize = first.size * first.m[3];
+      const box = page.getMediaBox();
+      const btOf = []; let bt = 0;
+      for (const [k, o] of a.ops.entries()) { if (o.op === 'BT') bt++; btOf[k] = bt; }
+      const below = (p) => {
+        const [x, y] = apply(p.m, 0, 0), x2 = apply(p.m, p.adv, 0)[0];
+        return y < bottom - pageSize * 0.5 && x2 > bx0 - 2 && x < bx1 + 2;
+      };
+      const targets = a.shows.filter((p) => !inBlock.has(p) && below(p));
+      if (targets.length) {
+        const groups = new Set(targets.map((p) => btOf[p.k]));
+        const firstK = {};
+        for (const p of targets) firstK[btOf[p.k]] = Math.min(firstK[btOf[p.k]] ?? Infinity, p.k);
+        const touched = a.shows.filter((p) => !inBlock.has(p) && groups.has(btOf[p.k]) && p.k >= firstK[btOf[p.k]]);
+        if (touched.every((p) => p.op === 'Tj' || p.op === 'TJ')) {
+          const fmt = (m) => m.map((v) => +v.toFixed(4)).join(' ');
+          const tset = new Set(targets);
+          for (const p of touched) {
+            let tmNew = p.tm;
+            if (tset.has(p)) {
+              const ctm = mul(invert(p.tm), p.m);
+              tmNew = mul(mul(p.m, [1, 0, 0, 1, vx, vy]), invert(ctm));
+              if (apply(p.m, 0, 0)[1] + vy < box.y) offPage = true;
+              moved++;
+            }
+            edits.push({ s: p.strArg.s, e: p.strArg.s, text: `${fmt(tmNew)} Tm ` });
+          }
+        }
+      }
+    }
+  }
   edits.sort((x, y) => x.s - y.s || x.e - y.e);
   const pieces = [];
   let pos = 0;
@@ -542,7 +598,7 @@ export async function replaceLine(bytes, pageIndex, blockId, newText, allowSimil
   let o = 0;
   for (const x of pieces) { outBytes.set(x, o); o += x.length; }
   page.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.flateStream(outBytes)));
-  return { bytes: await pdf.save({ useObjectStreams: false }), similar: !!std, missing: std ? missing : [], grew: out.length > block.lines.length };
+  return { bytes: await pdf.save({ useObjectStreams: false }), similar: !!std, missing: std ? missing : [], grew: out.length > block.lines.length, moved, offPage, reflowed: moved > 0 };
 }
 
 function findPrevNumbersStart(b, from, count) {
@@ -557,4 +613,43 @@ function findOpEnd(b, from, op) {
   let i = from;
   while (i < b.length && WS.has(b[i])) i++;
   return i + op.length;
+}
+
+// ---------- the page's own pictures ----------
+
+// Lists pictures drawn on a page, as boxes in PDF user space: { id, x, y, w, h }.
+// Pictures that fill most of the page (a scanned page) are left out.
+export async function readImages(bytes, pageIndex) {
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+  const { images, page } = analyse(pdf, pageIndex);
+  const box = page.getMediaBox();
+  return images.map((im, id) => ({ id, ...bbox(im.ctm) })).filter((r) => r.w * r.h < box.width * box.height * 0.85 && r.w > 2 && r.h > 2);
+}
+function bbox(m) {
+  const pts = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => apply(m, x, y));
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+// Moves or resizes one of the page's pictures to a new box (PDF user space). The picture itself is untouched.
+export async function placeImage(bytes, pageIndex, imageId, to) {
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+  const { images, page, bytes: content } = analyse(pdf, pageIndex);
+  const im = images[imageId];
+  if (!im) throw new Error('That picture could not be found.');
+  const from = bbox(im.ctm);
+  // Page-space change A (old box to new box); the command needs C·A·C⁻¹ in front of the current matrix.
+  const A = mul(mul([1, 0, 0, 1, -from.x, -from.y], [to.w / from.w, 0, 0, to.h / from.h, 0, 0]), [1, 0, 0, 1, to.x, to.y]);
+  const X = mul(mul(im.ctm, A), invert(im.ctm));
+  const fmt = (m) => m.map((v) => +v.toFixed(5)).join(' ');
+  const enc = new TextEncoder();
+  const pre = enc.encode(`q ${fmt(X)} cm `), post = enc.encode(' Q');
+  const outBytes = new Uint8Array(content.length + pre.length + post.length);
+  outBytes.set(content.subarray(0, im.s), 0);
+  outBytes.set(pre, im.s);
+  outBytes.set(content.subarray(im.s, im.e), im.s + pre.length);
+  outBytes.set(post, im.e + pre.length);
+  outBytes.set(content.subarray(im.e), im.e + pre.length + post.length);
+  page.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.flateStream(outBytes)));
+  return pdf.save({ useObjectStreams: false });
 }

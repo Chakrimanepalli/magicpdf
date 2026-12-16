@@ -13,8 +13,10 @@ export function newDoc(name) {
 
 export async function addPdfSource(doc, bytes, password) {
   // Locked PDFs are unlocked once on open, so every later step works on a plain copy.
+  // A quick byte scan first: reading a big PDF twice on open costs a cheap phone seconds and memory.
+  // The /Encrypt key always sits in the (never compressed) trailer, so plain PDFs skip pdf-lib here.
   try {
-    await PDFDocument.load(bytes, { updateMetadata: false });
+    if (hasBytes(bytes, '/Encrypt')) await PDFDocument.load(bytes, { updateMetadata: false });
   } catch (e) {
     if (!/encrypt/i.test(e.message)) throw e;
     // pdf.js checks the password first; it raises PasswordException when it's missing or wrong.
@@ -31,6 +33,16 @@ export async function addPdfSource(doc, bytes, password) {
     doc.pages.push({ src: srcIdx, index: i, rotate: 0, annots: [], id: Math.random().toString(36).slice(2) });
   }
   return js.numPages;
+}
+
+function hasBytes(bytes, text) {
+  const t = [...text].map((c) => c.charCodeAt(0));
+  outer: for (let i = bytes.length - t.length; i >= 0; i--) {
+    if (bytes[i] !== t[0]) continue;
+    for (let j = 1; j < t.length; j++) if (bytes[i + j] !== t[j]) continue outer;
+    return true;
+  }
+  return false;
 }
 
 // Swaps a source PDF for an edited copy of itself (same pages, same order).
@@ -85,6 +97,7 @@ export async function renderPage(doc, page, targetWidth, extraRotate = page.rota
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await p.render({ canvasContext: ctx, viewport, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
+    p.cleanup(); // frees the page's decoded fonts and pictures; matters on low-memory phones
     return { canvas, viewport, pageRotate: p.rotate, dpr };
   }
   // Image page: build a viewport-like mapping by hand (PDF y goes up).
@@ -106,6 +119,28 @@ export async function renderPage(doc, page, targetWidth, extraRotate = page.rota
   ctx.restore();
   const viewport = imageViewport(src.w, src.h, scale, rot);
   return { canvas, viewport, pageRotate: 0, dpr };
+}
+
+// Draws one page of some PDF bytes onto an existing canvas, at that canvas's size.
+// Used for the live preview while text is being edited.
+export async function drawPdfBytesPage(bytes, pageIndex, canvas, extraRotate = 0) {
+  const task = pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false });
+  const js = await task.promise;
+  try {
+    const p = await js.getPage(pageIndex + 1);
+    const rotation = (p.rotate + extraRotate) % 360;
+    const base = p.getViewport({ scale: 1, rotation });
+    const viewport = p.getViewport({ scale: canvas.width / base.width, rotation });
+    const off = document.createElement('canvas');
+    off.width = canvas.width; off.height = canvas.height;
+    const ctx = off.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, off.width, off.height);
+    await p.render({ canvasContext: ctx, viewport, annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
+    canvas.getContext('2d').drawImage(off, 0, 0);
+    off.width = off.height = 0;
+  } finally {
+    js.destroy();
+  }
 }
 
 function imageViewport(w, h, scale, rot) {
