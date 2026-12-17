@@ -1226,99 +1226,209 @@ function showScanner(appendToDoc = scanIntoDoc, fresh = true) {
   onBack = () => (appendToDoc ? showEditor() : showHome());
   app.innerHTML = ''; app.className = '';
   const list = h('div', { class: 'grid' });
-  const empty = h('div', { class: 'empty' },
-    h('p', {}, 'Take a photo of a page. I’ll find its edges and flatten it.'),
-    h('p', { class: 'muted small' }, 'Tip: put the paper on a darker surface with good light.'));
+  const empty = h('div', { class: 'empty scan-empty' },
+    h('div', { class: 'scan-illus' }, icon('scan')),
+    h('h3', {}, 'Scan paper into a PDF'),
+    h('p', { class: 'muted' }, 'Take a photo of a page. I’ll find its edges, flatten it and clean it up.'),
+    h('p', { class: 'muted small' }, 'Tip: lay the paper on a darker surface in good light.'));
   app.append(
     h('header', { class: 'top' },
       h('button', { class: 'btn ghost', onclick: () => (appendToDoc ? showEditor() : showHome()) }, '‹ Back'),
-      h('div', { class: 'title' }, 'Scan'),
+      h('div', { class: 'title' }, scans.length ? `Scan · ${scans.length} page${scans.length > 1 ? 's' : ''}` : 'Scan'),
       h('button', { class: 'btn primary', onclick: finish }, appendToDoc ? 'Add pages' : 'Make PDF')),
-    h('main', { class: 'editor' }, scans.length ? list : empty),
+    h('main', { class: 'editor' }, scans.length ? [h('p', { class: 'muted small hint' }, 'Tap a page to fix its corners, rotation or look.'), list] : empty),
     h('div', { class: 'actions' },
       h('button', { class: 'act big', onclick: () => capture(false) }, '📷 Camera'),
       h('button', { class: 'act', onclick: () => capture(true) }, 'From gallery')),
   );
+  const again = () => showScanner(scanIntoDoc, false);
   scans.forEach((s, i) => {
-    const img = h('img', { src: s });
-    list.append(h('div', { class: 'thumb' }, img, h('span', { class: 'num' }, String(i + 1)),
-      h('button', { class: 'x', onclick: () => { scans.splice(i, 1); showScanner(scanIntoDoc, false); } }, '×')));
+    const move = (d) => { const j = i + d; [scans[i], scans[j]] = [scans[j], scans[i]]; again(); };
+    const box = h('div', { class: 'thumb' }, h('img', { src: s.url, alt: 'Page ' + (i + 1) }), h('span', { class: 'num' }, String(i + 1)),
+      h('button', { class: 'x', 'aria-label': 'Remove page', onclick: (e) => { e.stopPropagation(); scans.splice(i, 1); again(); } }, '×'),
+      h('div', { class: 'order' },
+        h('button', { 'aria-label': 'Move earlier', disabled: i === 0 ? '' : false, onclick: (e) => { e.stopPropagation(); move(-1); } }, '‹'),
+        h('button', { 'aria-label': 'Move later', disabled: i === scans.length - 1 ? '' : false, onclick: (e) => { e.stopPropagation(); move(1); } }, '›')));
+    box.addEventListener('click', async () => { // re-open the same photo with its corners and look
+      const r = await cropScreen(s.src, s);
+      if (r) scans[i] = r;
+      again();
+    });
+    list.append(box);
   });
   async function capture(gallery) {
-    const url = await takePhoto(gallery);
-    if (!url) return;
-    const result = await cropScreen(url);
-    if (result) scans.push(result);
-    showScanner(scanIntoDoc, false);
+    if (gallery) {
+      // Several photos at once: each is straightened and cleaned automatically; tap one to adjust it.
+      const urls = await pickImagesAsDataUrls();
+      if (!urls.length) return;
+      if (urls.length === 1) { const r = await cropScreen(urls[0]); if (r) scans.push(r); return again(); }
+      await run(`Scanning ${urls.length} photos…`, async () => {
+        for (const u of urls) scans.push(await autoScan(u));
+      });
+      return again();
+    }
+    for (;;) { // "Next page" on the Look screen goes straight back to the camera
+      const url = await takePhoto(false);
+      if (!url) break;
+      const r = await cropScreen(url);
+      if (r) scans.push(r);
+      if (!r || !r.next) break;
+    }
+    again();
   }
   async function finish() {
     if (!scans.length) return toast('Scan at least one page first.');
     await run('Building PDF…', async () => {
       if (!appendToDoc || !doc) doc = newDoc('scan-' + new Date().toISOString().slice(0, 10));
-      for (const s of scans) await addImageSource(doc, s);
+      for (const s of scans) await addImageSource(doc, s.url);
       scans = [];
       showEditor();
     });
   }
 }
 
-// Lets the user adjust the 4 corners, pick a filter, then returns a JPEG data URL.
-async function cropScreen(url) {
+// Photos over 3000 px are shrunk first: 40+ megapixel photos can run a cheap phone out of memory.
+async function loadScanPhoto(url) {
   let img = await loadImage(url);
-  // Very large photos (40+ megapixel) can run a cheap phone out of memory; 3000 px is plenty for a page.
   const big = Math.max(img.naturalWidth, img.naturalHeight);
   if (big > 3000) {
     const k = 3000 / big, c = document.createElement('canvas');
     c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    img = await loadImage(c.toDataURL('image/jpeg', 0.92));
+    url = c.toDataURL('image/jpeg', 0.92);
+    img = await loadImage(url);
     c.width = c.height = 0;
   }
-  let corners = await run('Finding page edges…', async () => detectCorners(img));
+  return { img, url };
+}
+// Turns a photo by quarter turns, so the crop screen shows it upright.
+async function turnPhoto(img, deg) {
+  const c = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight });
+  c.getContext('2d').drawImage(img, 0, 0);
+  const r = rotateCanvas(c, deg);
+  const url = r.toDataURL('image/jpeg', 0.92);
+  c.width = c.height = r.width = r.height = 0;
+  return { img: await loadImage(url), url };
+}
+// Corners follow the photo when it turns (fractions, kept in tl, tr, br, bl order).
+function turnCorners(q, deg) {
+  if (deg === 90) return [q[3], q[0], q[1], q[2]].map(([x, y]) => [1 - y, x]);
+  return [q[1], q[2], q[3], q[0]].map(([x, y]) => [y, 1 - x]);
+}
+async function autoScan(url) {
+  const { img, url: src } = await loadScanPhoto(url);
+  const corners = detectCorners(img);
+  const flat = warp(img, corners);
+  const outC = applyFilter(flat, 'enhance');
+  const out = outC.toDataURL('image/jpeg', 0.85);
+  flat.width = flat.height = outC.width = outC.height = 0;
+  return { url: out, src, corners, filter: 'enhance', rot: 0 };
+}
+
+// Lets the user adjust the 4 corners (with a magnifier), turn the photo, pick a look.
+// Returns { url, src, corners, filter, rot, next } or null.
+async function cropScreen(url, prev = null) {
+  let { img, url: src } = await loadScanPhoto(url);
+  let corners = prev?.corners || await run('Finding page edges…', async () => detectCorners(img));
   if (!corners) corners = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
   return new Promise((resolve) => {
     onBack = () => resolve(null);
-    app.innerHTML = ''; app.className = '';
+    app.innerHTML = ''; app.className = 'scanmode';
     const wrap = h('div', { class: 'cropwrap' });
     const view = h('canvas', { class: 'cropview' });
     wrap.append(view);
-    let step = 'crop', flat = null, filter = 'enhance', rot = 0;
+    let step = 'crop', flat = null, filter = prev?.filter || 'enhance', rot = prev?.rot || 0;
     const header = h('header', { class: 'top' });
-    const footer = h('div', { class: 'opts' });
+    const footer = h('div', { class: 'opts scanopts' });
     app.append(header, h('main', { class: 'pagewrap' }, wrap), footer);
 
-    const maxW = Math.min(app.clientWidth - 24, 900), maxH = window.innerHeight - 200;
-    const k = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
-    const dw = Math.round(img.naturalWidth * k), dh = Math.round(img.naturalHeight * k);
-    view.width = dw * 2; view.height = dh * 2;
-    view.style.width = dw + 'px'; view.style.height = dh + 'px';
+    const maxW = Math.min(app.clientWidth - 24, 900), maxH = window.innerHeight - 260;
+    let dw, dh;
+    const layout = () => {
+      const k = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+      dw = Math.round(img.naturalWidth * k); dh = Math.round(img.naturalHeight * k);
+      view.width = dw * 2; view.height = dh * 2;
+      view.style.width = dw + 'px'; view.style.height = dh + 'px';
+    };
+    layout();
     const vctx = view.getContext('2d');
 
-    function drawCrop() {
-      vctx.drawImage(img, 0, 0, view.width, view.height);
+    // Handles: the 4 corners, then the middle of each side (drags that whole side).
+    const handles = () => {
       const P = corners.map(([x, y]) => [x * view.width, y * view.height]);
-      vctx.fillStyle = 'rgba(99,102,241,0.18)';
-      vctx.strokeStyle = '#6366f1'; vctx.lineWidth = 5;
-      vctx.beginPath(); P.forEach(([x, y], i) => (i ? vctx.lineTo(x, y) : vctx.moveTo(x, y))); vctx.closePath(); vctx.fill(); vctx.stroke();
-      P.forEach(([x, y]) => { vctx.beginPath(); vctx.arc(x, y, 26, 0, Math.PI * 2); vctx.fillStyle = 'rgba(255,255,255,0.9)'; vctx.fill(); vctx.stroke(); });
+      return [...P, ...P.map((p, i) => { const q = P[(i + 1) % 4]; return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; })];
+    };
+    let drag = -1, dragAt = null;
+    function drawCrop() {
+      const W = view.width, H = view.height;
+      vctx.drawImage(img, 0, 0, W, H);
+      const P = corners.map(([x, y]) => [x * W, y * H]);
+      // Dim everything outside the page.
+      vctx.save();
+      vctx.beginPath(); vctx.rect(0, 0, W, H);
+      P.forEach(([x, y], i) => (i ? vctx.lineTo(x, y) : vctx.moveTo(x, y))); vctx.closePath();
+      vctx.fillStyle = 'rgba(15,10,40,0.45)'; vctx.fill('evenodd');
+      vctx.restore();
+      vctx.strokeStyle = '#a78bfa'; vctx.lineWidth = 5;
+      vctx.beginPath(); P.forEach(([x, y], i) => (i ? vctx.lineTo(x, y) : vctx.moveTo(x, y))); vctx.closePath(); vctx.stroke();
+      handles().forEach(([x, y], i) => {
+        vctx.beginPath();
+        if (i < 4) vctx.arc(x, y, 24, 0, Math.PI * 2); else vctx.roundRect(x - 18, y - 9, 36, 18, 9);
+        vctx.fillStyle = i === drag ? '#7c3aed' : 'rgba(255,255,255,0.95)'; vctx.fill();
+        vctx.lineWidth = 4; vctx.strokeStyle = '#7c3aed'; vctx.stroke();
+      });
+      if (drag >= 0 && dragAt) drawLoupe(dragAt);
     }
-    let drag = -1;
+    // Round magnifier: shows the photo 3x around the point being dragged, away from the finger.
+    function drawLoupe([px, py]) {
+      const W = view.width, H = view.height;
+      const R = Math.min(130, W * 0.2), Z = 3;
+      const s = W / img.naturalWidth;
+      let cx = px < W / 2 ? W - R - 16 : R + 16, cy = R + 16;
+      if (py < R * 2 + 40 && Math.abs(cx - px) < R * 2) cy = H - R - 16;
+      vctx.save();
+      vctx.beginPath(); vctx.arc(cx, cy, R, 0, Math.PI * 2); vctx.closePath();
+      vctx.shadowColor = 'rgba(0,0,0,.35)'; vctx.shadowBlur = 18; vctx.fillStyle = '#fff'; vctx.fill();
+      vctx.shadowBlur = 0; vctx.clip();
+      const sr = R / (s * Z); // source radius in photo pixels
+      vctx.drawImage(img, px / s - sr, py / s - sr, sr * 2, sr * 2, cx - R, cy - R, R * 2, R * 2);
+      const map = ([x, y]) => [cx + (x - px) * Z, cy + (y - py) * Z];
+      const P = corners.map(([x, y]) => map([x * W, y * H]));
+      vctx.strokeStyle = '#a78bfa'; vctx.lineWidth = 3;
+      vctx.beginPath(); P.forEach(([x, y], i) => (i ? vctx.lineTo(x, y) : vctx.moveTo(x, y))); vctx.closePath(); vctx.stroke();
+      vctx.strokeStyle = '#fff'; vctx.lineWidth = 2;
+      vctx.beginPath(); vctx.moveTo(cx - 14, cy); vctx.lineTo(cx + 14, cy); vctx.moveTo(cx, cy - 14); vctx.lineTo(cx, cy + 14); vctx.stroke();
+      vctx.restore();
+      vctx.beginPath(); vctx.arc(cx, cy, R, 0, Math.PI * 2); vctx.lineWidth = 5; vctx.strokeStyle = '#7c3aed'; vctx.stroke();
+    }
+    const evFrac = (e) => { const r = view.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
     view.addEventListener('pointerdown', (e) => {
       if (step !== 'crop') return;
+      const [fx, fy] = evFrac(e);
       const r = view.getBoundingClientRect();
-      const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
-      let best = -1, bd = 0.08;
-      corners.forEach(([x, y], i) => { const d = Math.hypot((x - fx) * r.width, (y - fy) * r.height) / r.width; if (d < bd) { bd = d; best = i; } });
+      let best = -1, bd = 34; // css px
+      handles().forEach(([x, y], i) => { const d = Math.hypot(x / view.width * r.width - fx * r.width, y / view.height * r.height - fy * r.height); if (d < bd) { bd = d; best = i; } });
       drag = best;
-      if (drag >= 0) view.setPointerCapture(e.pointerId);
+      if (drag >= 0) { view.setPointerCapture(e.pointerId); dragAt = handles()[drag]; drawCrop(); }
     });
+    let last = null;
     view.addEventListener('pointermove', (e) => {
       if (drag < 0) return;
-      const r = view.getBoundingClientRect();
-      corners[drag] = [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+      const [fx, fy] = evFrac(e).map((v) => Math.min(1, Math.max(0, v)));
+      if (drag < 4) corners[drag] = [fx, fy];
+      else { // a side: move both its corners by the same amount
+        const a = drag - 4, b = (a + 1) % 4;
+        const prevF = last || [handles()[drag][0] / view.width, handles()[drag][1] / view.height];
+        const dx = fx - prevF[0], dy = fy - prevF[1];
+        for (const i of [a, b]) corners[i] = [Math.min(1, Math.max(0, corners[i][0] + dx)), Math.min(1, Math.max(0, corners[i][1] + dy))];
+      }
+      last = [fx, fy];
+      dragAt = handles()[drag];
       drawCrop();
     });
-    view.addEventListener('pointerup', () => { drag = -1; });
+    const end = () => { if (drag < 0) return; drag = -1; dragAt = null; last = null; drawCrop(); };
+    view.addEventListener('pointerup', end);
+    view.addEventListener('pointercancel', end);
 
     function showFiltered() {
       const out = rotateCanvas(applyFilter(flat, filter), rot);
@@ -1329,34 +1439,50 @@ async function cropScreen(url) {
       vctx.drawImage(out, 0, 0);
       return out;
     }
-
+    async function turn(deg) {
+      await run('Turning…', async () => {
+        ({ img, url: src } = await turnPhoto(img, deg));
+        corners = turnCorners(corners, deg);
+        layout(); drawCrop();
+      });
+    }
+    function done(next) {
+      return async () => {
+        const out = await run('Saving page…', async () => showFiltered().toDataURL('image/jpeg', 0.85));
+        if (out) resolve({ url: out, src, corners: corners.map((c) => [...c]), filter, rot, next });
+      };
+    }
+    const C = (label, fn, cls = '') => h('button', { class: 'chip ' + cls, onclick: fn }, label);
     function render() {
       header.innerHTML = '';
       footer.innerHTML = '';
       if (step === 'crop') {
         header.append(
           h('button', { class: 'btn ghost', onclick: () => resolve(null) }, 'Cancel'),
-          h('div', { class: 'title' }, 'Adjust corners'),
+          h('div', { class: 'title' }, 'Adjust edges'),
           h('button', { class: 'btn primary', onclick: async () => {
             flat = await run('Flattening…', async () => warp(img, corners));
             if (!flat) return;
             step = 'filter'; render();
           } }, 'Next'));
         footer.append(
-          h('button', { class: 'chip', onclick: () => { corners = detectCorners(img); drawCrop(); } }, 'Auto detect'),
-          h('button', { class: 'chip', onclick: () => { corners = [[0, 0], [1, 0], [1, 1], [0, 1]]; drawCrop(); } }, 'Full photo'));
-        drawCrop();
+          h('div', { class: 'hint' }, 'Drag a corner or side. The circle zooms in so you can line up the edge.'),
+          h('div', { class: 'srow' },
+            C('⟲ Left', () => turn(270)), C('⟳ Right', () => turn(90)),
+            C('Auto detect', () => { corners = detectCorners(img); drawCrop(); }),
+            C('Full photo', () => { corners = [[0, 0], [1, 0], [1, 1], [0, 1]]; drawCrop(); })));
+        layout(); drawCrop();
       } else {
         header.append(
-          h('button', { class: 'btn ghost', onclick: () => { step = 'crop'; view.width = dw * 2; view.height = dh * 2; view.style.width = dw + 'px'; view.style.height = dh + 'px'; render(); } }, '‹ Corners'),
+          h('button', { class: 'btn ghost', onclick: () => { step = 'crop'; render(); } }, '‹ Edges'),
           h('div', { class: 'title' }, 'Look'),
-          h('button', { class: 'btn primary', onclick: async () => {
-            const url2 = await run('Saving page…', async () => showFiltered().toDataURL('image/jpeg', 0.85));
-            resolve(url2);
-          } }, 'Keep'));
+          h('button', { class: 'btn primary', onclick: done(false) }, 'Keep'));
         const F = (id, label) => h('button', { class: 'chip' + (filter === id ? ' on' : ''), onclick: async () => { filter = id; await run('Applying…', async () => render()); } }, label);
-        footer.append(F('enhance', 'Clean'), F('bw', 'B&W'), F('gray', 'Grey'), F('color', 'Original'),
-          h('button', { class: 'chip', onclick: () => { rot = (rot + 90) % 360; render(); } }, '⟳ Rotate'));
+        footer.append(
+          h('div', { class: 'srow' }, F('enhance', 'Clean'), F('bw', 'B&W'), F('gray', 'Grey'), F('color', 'Original')),
+          h('div', { class: 'srow' },
+            C('⟲ Left', () => { rot = (rot + 270) % 360; render(); }), C('⟳ Right', () => { rot = (rot + 90) % 360; render(); }),
+            C('Keep + next page', done(true), 'primary')));
         showFiltered();
       }
     }
