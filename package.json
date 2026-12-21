@@ -7,7 +7,7 @@
     "build": "node scripts/copy-assets.mjs && node scripts/licenses.mjs && vite build",
     "preview": "vite preview",
     "android:sync": "npm run build && cap sync android",
-    "deploy:web": "npm run build && wrangler deploy"
+    "deploy:web": "npm run build && npx --yes wrangler@4 deploy"
   },
   "author": "",
   "license": "UNLICENSED",

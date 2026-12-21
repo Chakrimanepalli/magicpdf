@@ -36,7 +36,7 @@ The Play Store bundle (`.aab`) is built only when these repo secrets exist:
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 
 ## Web on Cloudflare
-`npm run deploy:web` (needs `wrangler login`), or connect this repo in Cloudflare Workers Builds with build command `npm run build` and deploy command `npx wrangler deploy`.
+`npm run deploy:web` (run `npx wrangler@4 login` once first), or connect this repo in Cloudflare Workers Builds with build command `npm run build` and deploy command `npx wrangler deploy`.
 
 ## Store listing files
 `store/play-icon-512.png` is the 512 px Play icon.
