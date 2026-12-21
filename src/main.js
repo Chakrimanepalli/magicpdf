@@ -4,6 +4,7 @@ import {
 } from './pdfcore.js';
 import { detectCorners, warp, applyFilter, rotateCanvas } from './scanner.js';
 import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { readLines, replaceLine, readImages, placeImage } from './pdfedit.js';
 import { recognizeLines } from './ocr.js';
 import { readFields, setField } from './forms.js';
@@ -169,9 +170,15 @@ function showAbout() {
   fetch('./licenses.txt').then((r) => r.text()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = 'Couldn’t load the licences.'; });
 }
 
+// Web build on a wide screen (laptop, desktop): a dashboard instead of the phone home screen.
+const isDashboard = () => !Capacitor.isNativePlatform() && window.innerWidth >= 900;
+let onHome = false;
+window.addEventListener('resize', () => { if (onHome && app.querySelector(':scope > .home, :scope > .dash-main') && isDashboard() !== app.classList.contains('dash')) showHome(); });
 function showHome() {
   doc = null;
   onBack = () => App.exitApp();
+  onHome = true;
+  if (isDashboard()) return showDashboard();
   app.innerHTML = ''; app.className = '';
   app.append(
     h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF'))),
@@ -196,6 +203,58 @@ function showHome() {
       h('p', { class: 'about-link' }, h('button', { class: 'btn ghost', onclick: showAbout }, 'About MagicPDF')),
     ),
   );
+}
+function showDashboard() {
+  app.innerHTML = ''; app.className = 'dash';
+  const leave = (fn) => () => { onHome = false; fn(); };
+  const nav = (ic, label, fn, on) => h('button', { class: 'nav' + (on ? ' on' : ''), onclick: fn ? leave(fn) : null }, icon(ic), label);
+  const card = (ic, title, sub, fn, tone) => h('button', { class: 'dcard ' + tone, onclick: leave(fn) }, h('span', { class: 'chipic' }, icon(ic)), h('b', {}, title), h('small', {}, sub));
+  const feat = (ic, title, sub) => h('div', { class: 'feat' }, icon(ic), h('b', {}, title), h('small', {}, sub));
+  const drop = h('section', { class: 'drop' },
+    h('span', { class: 'drop-ic' }, icon('edit')),
+    h('div', { class: 'drop-tt' }, h('h2', {}, 'Drop a PDF here to edit it'),
+      h('p', {}, 'Change its text in the same font, sign it, fill its forms. Word, Excel, PowerPoint and pictures open too.')),
+    h('button', { class: 'btn primary', onclick: leave(openPdf) }, 'Choose a PDF'));
+  const main = h('main', { class: 'dash-main' },
+    h('header', { class: 'dash-head' }, h('div', {}, h('h1', {}, 'Dashboard'), h('p', { class: 'muted' }, 'Edit, scan and convert PDFs right in your browser.')),
+      h('button', { class: 'btn ghost', onclick: leave(openAnyFile) }, 'Open any file')),
+    drop,
+    h('h2', { class: 'sec' }, 'Tools'),
+    h('div', { class: 'dash-grid' },
+      card('edit', 'Edit a PDF', 'Text, signatures, drawings', openPdf, 'violet'),
+      card('scan', 'Scan document', 'Photo to a clean PDF', () => showScanner(false), 'teal'),
+      card('merge', 'Merge PDFs', 'Join files into one', mergePdfs, 'amber'),
+      card('image', 'Images to PDF', 'Pictures into pages', imagesToPdf, 'pink'),
+      card('convert', 'Convert files', 'PDF to and from Word, Excel, PowerPoint', showConvert, 'violet'),
+      card('open', 'View any file', 'Word, Excel, PowerPoint or picture', openAnyFile, 'teal')),
+    h('h2', { class: 'sec' }, 'What MagicPDF does'),
+    h('div', { class: 'feats' },
+      feat('text', 'Real text editing', 'Changes the PDF’s own words in their font'),
+      feat('sign', 'Sign and fill', 'Signatures and form fields'),
+      feat('word', 'Read scans', 'Turns photos of text into text'),
+      feat('lock', 'Private', 'Works offline. Files never leave this device.')));
+  // Drag a file onto the dashboard to open it.
+  main.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  main.addEventListener('dragleave', (e) => { if (!main.contains(e.relatedTarget)) drop.classList.remove('over'); });
+  main.addEventListener('drop', async (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    const file = e.dataTransfer.files[0];
+    if (file) { onHome = false; await openBytes(await fileToBytes(file), file.name); }
+  });
+  app.append(
+    h('aside', { class: 'side' },
+      h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF'))),
+      h('nav', {},
+        nav('grid', 'Dashboard', null, true),
+        nav('edit', 'Edit a PDF', openPdf),
+        nav('scan', 'Scan', () => showScanner(false)),
+        nav('merge', 'Merge', mergePdfs),
+        nav('image', 'Images to PDF', imagesToPdf),
+        nav('convert', 'Convert', showConvert)),
+      h('div', { class: 'side-foot' },
+        h('p', { class: 'privacy' }, icon('lock'), 'Files stay on this device'),
+        h('button', { class: 'btn ghost', onclick: leave(showAbout) }, 'About MagicPDF'))),
+    main);
 }
 function tile(ic, title, sub, onclick, tone = '') {
   return h('button', { class: 'tile ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), icon('chev'));

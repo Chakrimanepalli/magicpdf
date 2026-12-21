@@ -179,3 +179,32 @@ body { background: linear-gradient(180deg, #efe9ff 0, var(--bg) 340px) no-repeat
 .scanopts .chip.on { background: #fff; color: var(--brand); }
 .scanopts .chip.primary { background: var(--grad); border: 0; }
 .scanopts .chip { padding: 7px 11px; font-size: 13.5px; }
+
+/* Web dashboard (wide screens, web build only) */
+#app.dash { flex-direction: row; min-height: 100vh; }
+.side { width: 248px; flex: none; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 22px; padding: 22px 16px; background: #fff; border-right: 1px solid var(--line); }
+.side nav { display: flex; flex-direction: column; gap: 4px; }
+.nav { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; font-weight: 600; color: #4b4870; text-align: left; }
+.nav .ic svg { width: 20px; height: 20px; }
+.nav:hover { background: var(--soft); color: var(--brand); }
+.nav.on { background: var(--grad); color: #fff; box-shadow: 0 6px 16px rgba(124,58,237,.25); }
+.side-foot { margin-top: auto; } .side-foot .privacy { justify-content: flex-start; margin: 0 0 6px; }
+.dash-main { flex: 1; padding: 28px 36px 40px; max-width: 1180px; margin: 0 auto; width: 100%; }
+.dash-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+.dash-head h1 { margin: 0; font-size: 28px; letter-spacing: -.4px; } .dash-head p { margin: 4px 0 0; }
+.drop { display: flex; align-items: center; gap: 20px; padding: 26px 28px; border-radius: 24px; background: var(--grad); color: #fff; box-shadow: 0 16px 36px rgba(124,58,237,.28); outline: 3px dashed transparent; outline-offset: -10px; transition: outline-color .15s, transform .15s; }
+.drop.over { outline-color: rgba(255,255,255,.85); transform: scale(1.01); }
+.drop-ic { width: 64px; height: 64px; border-radius: 20px; background: rgba(255,255,255,.18); display: grid; place-items: center; flex: none; }
+.drop-ic svg { width: 32px; height: 32px; stroke: #fff; }
+.drop-tt { flex: 1; } .drop h2 { margin: 0 0 4px; font-size: 21px; } .drop p { margin: 0; opacity: .92; }
+.drop .btn.primary { background: #fff; color: var(--brand); padding: 12px 20px; }
+.dash-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.dcard { background: #fff; border-radius: 18px; padding: 18px; text-align: left; display: flex; flex-direction: column; gap: 4px; box-shadow: var(--shadow); border: 1px solid rgba(124,58,237,.06); transition: transform .15s, box-shadow .15s; }
+.dcard:hover { transform: translateY(-3px); box-shadow: 0 14px 30px rgba(30,27,75,.12); }
+.dcard .chipic { margin-bottom: 10px; } .dcard small { color: var(--muted); }
+.dcard.teal .chipic { background: #e6fffa; } .dcard.teal .chipic svg { stroke: #0d9488; }
+.dcard.amber .chipic { background: #fff7e6; } .dcard.amber .chipic svg { stroke: #d97706; }
+.dcard.pink .chipic { background: #fdf0f7; } .dcard.pink .chipic svg { stroke: #db2777; }
+.feats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.feat { background: rgba(255,255,255,.6); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.feat .ic svg { width: 22px; height: 22px; stroke: var(--brand); margin-bottom: 6px; } .feat small { color: var(--muted); }
