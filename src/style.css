@@ -244,3 +244,7 @@ button { touch-action: manipulation; }
 .has-file .sheet-hero { display: none; }
 @media (max-width: 599px) { .resume-actions { grid-column: 1 / -1; } .resume { gap: 14px; } }
 @media (min-width: 900px) { .resume { grid-template-columns: 170px minmax(0, 1fr); gap: 30px; padding: 30px; } }
+.feats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.feat { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.feat .ic svg { width: 22px; height: 22px; stroke: var(--brand); margin-bottom: 6px; } .feat small { color: var(--muted); }
+@media (min-width: 900px) { .feats { grid-template-columns: repeat(4, 1fr); } }

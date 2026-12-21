@@ -220,6 +220,13 @@ function showHome() {
         quick('compress', 'Compress', () => openFor('compress'), 'teal'),
         quick('lock', 'Lock with password', () => openFor('lock'), 'amber')),
       recent,
+      h('h2', { class: 'sec' }, 'What MagicPDF does'),
+      h('div', { class: 'feats' }, ...[
+        ['text', 'Real text editing', 'Changes the PDF’s own words in their font'],
+        ['sign', 'Sign and fill', 'Signatures and form fields'],
+        ['word', 'Read scans', 'Turns photos of text into text'],
+        ['lock', 'Private', 'Works offline. Files never leave this device.'],
+      ].map(([ic, title, sub]) => h('div', { class: 'feat' }, icon(ic), h('b', {}, title), h('small', {}, sub)))),
       isPro() ? '' : h('button', { class: 'pro-card', onclick: () => showProSheet() },
         h('b', {}, 'MagicPDF Pro, ' + proPrice() + ' once'),
         h('small', {}, 'No ads, read text from scans, save as Word, lock PDFs with a password')),
