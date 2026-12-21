@@ -318,6 +318,10 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'z' && doc) { const u = app.querySelector('.tool-undo'); if (u) { e.preventDefault(); u.click(); } }
 });
 
+function tile(ic, title, sub, onclick, tone = '') {
+  return h('button', { class: 'tile ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), icon('chev'));
+}
+
 const OFFICE_ACCEPT = '.docx,.xlsx,.pptx,.ppsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const ANY_ACCEPT = 'application/pdf,.pdf,' + OFFICE_ACCEPT + ',image/*,.doc,.xls,.ppt';
 async function openPdf() {
