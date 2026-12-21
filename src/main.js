@@ -1,4 +1,6 @@
+import '@fontsource-variable/bricolage-grotesque';
 import './style.css';
+import { listRecent, addRecent, removeRecent, clearRecent } from './recent.js';
 import {
   newDoc, addPdfSource, addImageSource, renderPage, buildPdf, compressPdf, formatSize, loadImage, replaceSourceBytes, drawPdfBytesPage,
 } from './pdfcore.js';
@@ -66,10 +68,17 @@ window.addEventListener('unhandledrejection', onCrash);
 
 function modal(content, { onClose } = {}) {
   const root = document.getElementById('modal-root');
-  const box = h('div', { class: 'modal' }, content);
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' }, content);
+  const opener = document.activeElement;
+  const onKey = (e) => { if (e.key === 'Escape' && root.lastElementChild === wrap) { e.preventDefault(); close(); } };
   const wrap = h('div', { class: 'modal-wrap', onclick: (e) => { if (e.target === wrap) close(); } }, box);
-  function close() { wrap.remove(); onClose && onClose(); }
+  function close() {
+    if (!wrap.isConnected) return;
+    wrap.remove(); document.removeEventListener('keydown', onKey); opener?.focus?.(); onClose && onClose();
+  }
   root.append(wrap);
+  document.addEventListener('keydown', onKey);
+  box.focus();
   return close;
 }
 function pickOption(title, options, current) {
@@ -97,8 +106,12 @@ function askText(title, initial = '') {
     setTimeout(() => input.focus(), 50);
   });
 }
-const icon = (name) => h('span', { class: 'ic', html: ICONS[name] || '' });
+const icon = (name) => h('span', { class: 'ic', 'aria-hidden': 'true', html: ICONS[name] || '' });
 const ICONS = {
+  home: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
+  theme: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M12 8h6M12 12h8M12 16h6"/></svg>',
+  compress: '<svg viewBox="0 0 24 24"><path d="M12 3v7M9 7l3 3 3-3M12 21v-7M9 17l3-3 3 3M4 12h16"/></svg>',
   open: '<svg viewBox="0 0 24 24"><path d="M4 4h6l2 2h8v12a2 2 0 0 1-2 2H4z"/></svg>',
   scan: '<svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/></svg>',
   merge: '<svg viewBox="0 0 24 24"><path d="M6 3v6a6 6 0 0 0 6 6h0a6 6 0 0 1 6 6M18 3v6a6 6 0 0 1-6 6"/></svg>',
@@ -172,34 +185,131 @@ function showAbout() {
 function showHome() {
   doc = null;
   onBack = () => App.exitApp();
-  app.innerHTML = ''; app.className = '';
+  app.innerHTML = ''; app.className = 'dash';
+  const recent = h('section', { class: 'recent', 'aria-label': 'Recent files' });
+  const resume = h('section', { class: 'resume', 'aria-label': 'Continue with your last file', hidden: '' });
+  const nav = (ic, label, fn, on) => h('button', { class: 'navbtn' + (on ? ' on' : ''), onclick: fn }, icon(ic), h('span', {}, label));
+  const quick = (ic, title, onclick, tone) => h('button', { class: 'quick ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('b', {}, title));
   app.append(
-    h('header', { class: 'top home-top' }, h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', {}, 'Magic', h('i', {}, 'PDF'))),
-      isPro() ? h('span', { class: 'pro-badge' }, 'PRO') : h('button', { class: 'pro-btn', onclick: () => showProSheet() }, 'Go Pro')),
+    h('header', { class: 'top home-top' },
+      h('div', { class: 'brand' }, h('img', { src: './icon.png', alt: '' }), h('span', { translate: 'no' }, 'MagicPDF')),
+      h('nav', { class: 'sidenav' },
+        nav('home', 'Home', showHome, true), nav('scan', 'Scan', () => showScanner(false)),
+        nav('convert', 'Convert', showConvert), nav('info', 'About', showAbout)),
+      h('div', { class: 'top-end' },
+        h('button', { class: 'iconbtn', title: 'Light or dark', 'aria-label': 'Switch light or dark theme', onclick: toggleTheme }, icon('theme')),
+        isPro() ? h('span', { class: 'pro-badge' }, 'PRO') : h('button', { class: 'pro-btn', onclick: () => showProSheet() }, 'Go Pro'))),
     h('main', { class: 'home' },
-      h('section', { class: 'hero' },
-        h('h1', {}, 'Edit any PDF like a document'),
-        h('p', {}, 'Change its text in the same font, sign, scan and merge. All on your phone.'),
-        h('button', { class: 'hero-btn', onclick: openPdf }, icon('edit'), 'Open a PDF to edit'),
-        h('button', { class: 'hero-sub', onclick: openAnyFile }, 'Or view a Word, Excel, PowerPoint or picture file')),
-      h('h2', { class: 'sec' }, 'More tools'),
-      h('div', { class: 'tiles' },
-        tile('scan', 'Scan document', 'Camera to a clean PDF', () => showScanner(false), 'teal'),
-        tile('merge', 'Merge PDFs', 'Join files into one', mergePdfs, 'amber'),
-        tile('image', 'Images to PDF', 'Photos from your gallery', imagesToPdf, 'pink'),
-        tile('convert', 'Convert files', 'PDF, Word, Excel, PowerPoint, pictures', showConvert, 'violet'),
-      ),
+      resume,
+      h('section', { class: 'sheet-hero' },
+        h('h1', {}, h('span', { class: 'editbox' }, 'Edit any PDF like a document')),
+        h('p', {}, 'Tap a line and type. The font, size and colour stay the same.'),
+        h('div', { class: 'hero-actions' },
+          h('button', { class: 'btn primary big', onclick: openPdf }, icon('open'), 'Open a PDF'),
+          h('button', { class: 'btn outline big', onclick: openAnyFile }, 'View Word, Excel or pictures')),
+        h('p', { class: 'drop-hint' }, 'You can also drop a file anywhere on this page.')),
+      h('h2', { class: 'sec' }, 'Tools'),
+      h('div', { class: 'quickgrid' },
+        quick('edit', 'Edit text', () => openFor('edit'), 'violet'),
+        quick('sign', 'Sign', () => openFor('sign'), 'blue'),
+        quick('form', 'Fill a form', () => openFor('form'), 'amber'),
+        quick('scan', 'Scan', () => showScanner(false), 'teal'),
+        quick('merge', 'Merge', mergePdfs, 'pink'),
+        quick('image', 'Images to PDF', imagesToPdf, 'blue'),
+        quick('convert', 'Convert', showConvert, 'violet'),
+        quick('compress', 'Compress', () => openFor('compress'), 'teal'),
+        quick('lock', 'Lock with password', () => openFor('lock'), 'amber')),
+      recent,
       isPro() ? '' : h('button', { class: 'pro-card', onclick: () => showProSheet() },
-        h('b', {}, 'MagicPDF Pro · ' + proPrice() + ' once'),
+        h('b', {}, 'MagicPDF Pro, ' + proPrice() + ' once'),
         h('small', {}, 'No ads, read text from scans, save as Word, lock PDFs with a password')),
-      h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your phone.'),
+      h('p', { class: 'privacy' }, icon('lock'), 'Works offline. Your files never leave your device.'),
       h('p', { class: 'about-link' }, h('button', { class: 'btn ghost', onclick: showAbout }, 'About MagicPDF')),
     ),
   );
+  drawRecent(recent, resume);
 }
-function tile(ic, title, sub, onclick, tone = '') {
-  return h('button', { class: 'tile ' + tone, onclick }, h('span', { class: 'chipic' }, icon(ic)), h('span', { class: 'tt' }, h('b', {}, title), h('small', {}, sub)), icon('chev'));
+// The last file, ready to carry on with. It takes the big opening card's place once there is one.
+function drawResume(box, f) {
+  box.innerHTML = '';
+  box.hidden = !f;
+  box.parentElement?.classList.toggle('has-file', !!f);
+  if (!f) return;
+  const act = (ic, label, what, cls = 'outline') => h('button', { class: 'btn ' + cls, onclick: () => openFor(what, f) }, icon(ic), label);
+  box.append(
+    h('span', { class: 'resume-page' }, f.thumb ? h('img', { src: f.thumb, alt: '', width: 150, height: 212 }) : icon('open')),
+    h('div', { class: 'resume-body' },
+      h('p', { class: 'muted small' }, 'Continue where you left off'),
+      h('h1', {}, f.name),
+      h('p', { class: 'muted small' }, (f.pages === 1 ? '1 page, ' : f.pages + ' pages, ') + formatSize(f.size)),
+      h('div', { class: 'resume-actions' },
+        act('edit', 'Edit text', 'edit', 'primary'), act('sign', 'Sign', 'sign'), act('compress', 'Compress', 'compress'),
+        h('button', { class: 'btn ghost', onclick: openPdf }, 'Open another'))));
 }
+async function drawRecent(box, resume) {
+  const files = await listRecent();
+  drawResume(resume, files[0]);
+  box.innerHTML = '';
+  box.append(h('div', { class: 'sec-row' }, h('h2', { class: 'sec' }, 'Recent'),
+    files.length ? h('button', { class: 'btn ghost small', onclick: async () => { if (confirm('Clear the recent list? Files you saved stay where they are.')) { await clearRecent(); drawRecent(box, resume); } } }, 'Clear') : ''));
+  if (!files.length) {
+    box.append(h('p', { class: 'recent-empty' }, 'Files you open or save will appear here, ready to pick up again.'));
+    return;
+  }
+  box.append(h('div', { class: 'recent-grid' }, ...files.map((f) => h('article', { class: 'rfile' },
+    h('button', { class: 'ropen', onclick: () => openBytes(f.bytes.slice(), f.name) },
+      h('span', { class: 'rthumb' }, f.thumb ? h('img', { src: f.thumb, alt: '' }) : icon('lock')),
+      h('span', { class: 'rmeta' }, h('b', {}, f.name),
+        h('small', {}, (f.pages ? f.pages + (f.pages === 1 ? ' page, ' : ' pages, ') : '') + formatSize(f.size)))),
+    h('button', { class: 'rdel', 'aria-label': 'Remove ' + f.name + ' from recent', onclick: async () => { if (confirm('Remove ' + f.name + ' from recent?')) { await removeRecent(f.name); drawRecent(box, resume); } } }, '×')))));
+}
+// Keeps a copy for the Recent list. Locked PDFs are never kept: no readable copy or preview of them is stored.
+async function remember(d, bytes, name) {
+  if (d.locked) return;
+  let thumb = '';
+  try { thumb = await thumbUrl(d, d.pages[0]); } catch (e) { console.warn(e); }
+  await addRecent({ name, bytes, thumb, pages: d.pages.length });
+}
+// A home tool that needs a file first: pick a PDF, then go straight to that tool.
+async function openFor(what, file) {
+  if (file) await openBytes(file.bytes.slice(), file.name);
+  else await openPdf();
+  if (!doc) return;
+  if (what === 'compress') return compressDoc();
+  if (what === 'lock') return saveLocked();
+  tool = what;
+  showPage(0);
+}
+function toggleTheme() {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  syncThemeColor();
+  try { localStorage.setItem('magicpdf-theme', root.dataset.theme); } catch {}
+}
+function syncThemeColor() {
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+}
+try { const t = localStorage.getItem('magicpdf-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+syncThemeColor();
+// Web: warn before a tab with an open PDF is closed or reloaded.
+window.addEventListener('beforeunload', (e) => { if (doc && !window.Capacitor?.isNativePlatform?.()) { e.preventDefault(); e.returnValue = ''; } });
+
+// Web: drop a file anywhere on the home screen; Ctrl/Cmd + O, S and Z.
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer?.files?.[0];
+  if (!file || !app.querySelector('.home-top') || document.querySelector('.modal-wrap')) return;
+  await openBytes(await fileToBytes(file), file.name);
+});
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || document.querySelector('.modal-wrap') || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'o' && app.querySelector('.home-top')) { e.preventDefault(); openPdf(); }
+  else if (k === 's' && doc) { e.preventDefault(); saveDoc(); }
+  else if (k === 'z' && doc) { const u = app.querySelector('.tool-undo'); if (u) { e.preventDefault(); u.click(); } }
+});
 
 const OFFICE_ACCEPT = '.docx,.xlsx,.pptx,.ppsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const ANY_ACCEPT = 'application/pdf,.pdf,' + OFFICE_ACCEPT + ',image/*,.doc,.xls,.ppt';
@@ -232,7 +342,8 @@ async function officeBytesToPdf(kind, bytes, label) {
 async function openBytes(bytes, name) {
   const kind = fileKind(bytes, name);
   const d = newDoc(baseName(name));
-  if (kind === 'pdf') { if (await addPdf(d, bytes, name)) { doc = d; showEditor(); } return; }
+  const original = bytes.slice(); // pdf.js may take over the buffer
+  if (kind === 'pdf') { if (await addPdf(d, bytes, name)) { doc = d; showEditor(); await remember(d, original, name); } return; }
   if (kind === 'old') { toast(OLD_FORMAT); return; }
   if (!kind) { toast('MagicPDF can’t open this kind of file.'); return; }
   await run('Opening…', async () => {
@@ -241,6 +352,7 @@ async function openBytes(bytes, name) {
     doc = d;
     showEditor();
     if (kind !== 'image') toast('Shown as a PDF. Tap Save to keep it as a PDF.');
+    await remember(d, original, name);
   });
 }
 
@@ -329,6 +441,7 @@ async function addPdf(d, bytes, name) {
     try {
       busy(true, password === undefined ? 'Opening…' : 'Unlocking…');
       await addPdfSource(d, bytes, password);
+      if (password !== undefined) d.locked = true;
       return true;
     } catch (e) {
       if (e.name !== 'PasswordException') { busy(false); toast(errorText(e)); return false; }
@@ -594,7 +707,9 @@ async function exportOffice(fn, label) {
 async function saveDoc() {
   await run('Saving…', async () => {
     const bytes = await buildPdf(doc);
+    const d = doc, copy = bytes.slice();
     toast(await savePdf(bytes, doc.name));
+    await remember(d, copy, d.name + '.pdf');
   });
 }
 
@@ -640,15 +755,15 @@ async function showPage(index) {
       h('button', { class: 'btn ghost', onclick: () => showEditor() }, '‹ Pages'),
       h('div', { class: 'title' }, `${index + 1} / ${doc.pages.length}`),
       h('div', { class: 'row' },
-        h('button', { class: 'iconbtn', disabled: zoom <= 1 ? '' : false, onclick: () => { zoom = Math.max(1, zoom / 1.5); showPage(index); } }, '−'),
-        h('button', { class: 'iconbtn', disabled: zoom >= 3.3 ? '' : false, onclick: () => { zoom = Math.min(3.375, zoom * 1.5); showPage(index); } }, '+'),
-        h('button', { class: 'iconbtn', disabled: index === 0 ? '' : false, onclick: () => showPage(index - 1) }, '‹'),
-        h('button', { class: 'iconbtn', disabled: index === doc.pages.length - 1 ? '' : false, onclick: () => showPage(index + 1) }, '›'))),
+        h('button', { class: 'iconbtn', 'aria-label': 'Zoom out', disabled: zoom <= 1 ? '' : false, onclick: () => { zoom = Math.max(1, zoom / 1.5); showPage(index); } }, '−'),
+        h('button', { class: 'iconbtn', 'aria-label': 'Zoom in', disabled: zoom >= 3.3 ? '' : false, onclick: () => { zoom = Math.min(3.375, zoom * 1.5); showPage(index); } }, '+'),
+        h('button', { class: 'iconbtn', 'aria-label': 'Previous page', disabled: index === 0 ? '' : false, onclick: () => showPage(index - 1) }, '‹'),
+        h('button', { class: 'iconbtn', 'aria-label': 'Next page', disabled: index === doc.pages.length - 1 ? '' : false, onclick: () => showPage(index + 1) }, '›'))),
     h('main', { class: 'pagewrap' }, stage),
     optsEl, toolsEl,
   );
 
-  const width = Math.round(Math.min(app.clientWidth - 16, 900) * zoom);
+  const width = Math.round(Math.min(stage.parentElement.clientWidth - 16, 900) * zoom);
   let r;
   try {
     r = await renderPage(doc, page, width);
@@ -1119,16 +1234,16 @@ async function showPage(index) {
 
   function renderTools() {
     toolsEl.innerHTML = '';
-    const T = (id, ic, label) => h('button', { class: 'tool' + (tool === id ? ' on' : ''), onclick: () => setTool(id) }, icon(ic), h('span', {}, label));
+    const T = (id, ic, label) => h('button', { class: 'tool' + (tool === id ? ' on' : ''), 'aria-pressed': String(tool === id), onclick: () => setTool(id) }, icon(ic), h('span', {}, label));
     toolsEl.append(
       T('edit', 'edit', 'Edit text'), T('form', 'form', 'Fill form'), T('text', 'text', 'Add text'), T('sign', 'sign', 'Sign'), T('pen', 'pen', 'Draw'),
       T('highlight', 'highlight', 'Highlight'), T('image', 'pic', 'Image'), T('whiteout', 'erase', 'Erase'), T('move', 'move', 'Move'),
-      h('button', { class: 'tool', onclick: undo }, icon('undo'), h('span', {}, 'Undo')),
+      h('button', { class: 'tool tool-undo', onclick: undo }, icon('undo'), h('span', {}, 'Undo')),
     );
     optsEl.innerHTML = '';
     const note = (t) => optsEl.append(h('span', { class: 'muted small' }, t));
     if (tool === 'pen' || tool === 'text') {
-      optsEl.append(...COLORS.map((c) => h('button', { class: 'swatch' + (c === color ? ' on' : ''), style: `background:${c}`, onclick: () => { color = c; renderTools(); } })));
+      optsEl.append(...COLORS.map((c) => h('button', { class: 'swatch' + (c === color ? ' on' : ''), 'aria-label': 'Colour ' + ({ '#111827': 'black', '#2563eb': 'blue', '#dc2626': 'red', '#16a34a': 'green' })[c], 'aria-pressed': String(c === color), style: `background:${c}`, onclick: () => { color = c; renderTools(); } })));
       if (tool === 'pen') optsEl.append(...[1, 2, 4].map((w, i) => h('button', { class: 'chip' + (w === penWidth ? ' on' : ''), onclick: () => { penWidth = w; renderTools(); } }, ['Thin', 'Medium', 'Thick'][i])));
       if (tool === 'text') { optsEl.append(...[10, 14, 20].map((s, i) => h('button', { class: 'chip' + (s === textSize ? ' on' : ''), onclick: () => { textSize = s; renderTools(); } }, ['Small', 'Normal', 'Large'][i]))); note('Tap the page to place text'); }
     } else if (tool === 'edit') {
