@@ -66,6 +66,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then echo "::notice::No upload key secrets yet, so no Play Store bundle this time."; exit 0; fi
+          # The Play bundle gets your live ads: rebuild the web app without the test-ads switch.
+          (cd .. && VITE_ADS_TEST= npm run build && npx cap sync android)
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload.jks"
           ./gradlew --no-daemon bundleRelease
